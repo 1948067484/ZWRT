@@ -9,11 +9,14 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
+#include <math.h>
 #include <netinet/in.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -23,9 +26,13 @@
 #define AUTORATE_ARGS_PATH	"/var/run/sqm-npu-autorate.args"
 #define MAC_GUARD_FLAG_PATH	"/var/run/sqm-npu-mac-guard.enable"
 #define MAC_GUARD_STATE_PATH	"/var/run/sqm-npu-mac-pol.state"
+#define SQM_CTL_LOCK_PATH	"/var/run/sqm-npu-ctl.lock"
+#define SQM_APPLY_STAMP_PATH	"/var/run/sqm-npu-apply.stamp"
 #define CONN_PREV_PATH		"/tmp/sqm-npu-conn.prev"
-#define DNSMASQ_SET_PATH	"/tmp/dnsmasq.d/sqm-npu-sets.conf"
+#define DNSMASQ_SET_FILE	"sqm-npu-sets.conf"
+#define DNSMASQ_SET_PATH	"/tmp/dnsmasq.d/" DNSMASQ_SET_FILE
 #define DHCP_LEASES_PATH	"/tmp/dhcp.leases"
+#define DHCP_UCI_PATH		"/etc/config/dhcp"
 #define SQM_UCI_PATH		"/etc/config/sqm-npu"
 
 extern void zc_collect_wan_phys_ports(struct zte_npu_wan_ports_req *req_out);
@@ -435,7 +442,7 @@ static bool zc_format_dscp(const char *s, char *out, size_t out_sz)
 {
 	static const char * const k_dscp_names[] = {
 		"cs0", "cs1", "cs2", "cs3", "cs4", "cs5", "cs6", "cs7",
-		"be", "ef", "va", "le",
+		"be", "ef", "va", "le", "lephb",
 		"af11", "af12", "af13", "af21", "af22", "af23",
 		"af31", "af32", "af33", "af41", "af42", "af43"
 	};
@@ -484,6 +491,9 @@ static bool zc_format_dscp(const char *s, char *out, size_t out_sz)
 	} else {
 		for (size_t i = 0; i < sizeof(k_dscp_names) / sizeof(k_dscp_names[0]); i++) {
 			if (strcmp(tok, k_dscp_names[i]) == 0) {
+				/* nftables 1.1.x names RFC 8622 DSCP 0x01 "lephb", not "le". */
+				if (strcmp(tok, "le") == 0)
+					snprintf(tok, sizeof(tok), "lephb");
 				ok = true;
 				break;
 			}
@@ -550,6 +560,219 @@ struct lease_entry {
 	char ip[64];
 	char hostname[64];
 };
+
+struct dhcp_static_host {
+	uint8_t mac[6];
+	bool has_mac;
+	bool conflict;
+	char ip[64];
+	char name[64];
+};
+
+static void utf8_copy_safe(char *dst, size_t dst_sz, const char *src)
+{
+	if (!dst || dst_sz == 0)
+		return;
+	if (!src || !*src) {
+		dst[0] = '\0';
+		return;
+	}
+	size_t max_len = dst_sz - 1U;
+	size_t slen = strlen(src);
+	if (slen <= max_len) {
+		memcpy(dst, src, slen + 1U);
+		return;
+	}
+	/* Trim back to a valid UTF-8 character boundary so multi-byte CJK names never split. */
+	size_t cut = max_len;
+	while (cut > 0 && ((unsigned char)src[cut] & 0xc0U) == 0x80U)
+		cut--;
+	if (cut > 0) {
+		unsigned char lead = (unsigned char)src[cut];
+		size_t need = 1U;
+		if ((lead & 0xe0U) == 0xc0U)
+			need = 2U;
+		else if ((lead & 0xf0U) == 0xe0U)
+			need = 3U;
+		else if ((lead & 0xf8U) == 0xf0U)
+			need = 4U;
+		if (cut + need <= max_len)
+			cut += need;
+	}
+	memcpy(dst, src, cut);
+	dst[cut] = '\0';
+}
+
+static size_t load_dhcp_static_hosts(struct dhcp_static_host *out, size_t cap)
+{
+	struct zc_uci_doc ddoc;
+	size_t n = 0;
+
+	if (!out || cap == 0)
+		return 0;
+	if (zc_uci_load(DHCP_UCI_PATH, &ddoc) != 0)
+		return 0;
+
+	for (const struct zc_uci_sec *s = ddoc.secs; s; s = s->next) {
+		if (strcmp(s->type, "host") != 0)
+			continue;
+		if (strcmp(zc_uci_get(s, "enable", "1"), "0") == 0)
+			continue;
+		const char *raw_nm = zc_uci_get(s, "name", "");
+		if (!raw_nm)
+			continue;
+		while (*raw_nm && isspace((unsigned char)*raw_nm))
+			raw_nm++;
+		size_t nlen = strlen(raw_nm);
+		while (nlen > 0 && isspace((unsigned char)raw_nm[nlen - 1U]))
+			nlen--;
+		if (nlen == 0)
+			continue;
+
+		char clean_nm[64];
+		char tmp_nm[256];
+		if (nlen >= sizeof(tmp_nm))
+			nlen = sizeof(tmp_nm) - 1U;
+		memcpy(tmp_nm, raw_nm, nlen);
+		tmp_nm[nlen] = '\0';
+		utf8_copy_safe(clean_nm, sizeof(clean_nm), tmp_nm);
+		if (!clean_nm[0])
+			continue;
+
+		const char *raw_ip = zc_uci_get(s, "ip", "");
+		char clean_ip[64] = "";
+		struct in_addr v4;
+		if (raw_ip && *raw_ip && strcmp(raw_ip, "ignore") != 0 &&
+		    inet_pton(AF_INET, raw_ip, &v4) == 1)
+			snprintf(clean_ip, sizeof(clean_ip), "%s", raw_ip);
+
+		bool added_any_mac = false;
+		for (const struct zc_uci_opt *o = s->opts; o; o = o->next) {
+			if (!o->key || strcmp(o->key, "mac") != 0 || !o->val || !*o->val)
+				continue;
+			char mbuf[256], *msave = NULL;
+			snprintf(mbuf, sizeof(mbuf), "%s", o->val);
+			for (char *mt = strtok_r(mbuf, " \t,;", &msave);
+			     mt; mt = strtok_r(NULL, " \t,;", &msave)) {
+				uint8_t mac[6];
+				if (strchr(mt, '*') != NULL || !parse_mac_str(mt, mac))
+					continue;
+				added_any_mac = true;
+				size_t existing = n;
+				for (size_t k = 0; k < n; k++) {
+					if (out[k].has_mac &&
+					    memcmp(out[k].mac, mac, 6) == 0) {
+						existing = k;
+						break;
+					}
+				}
+				if (existing < n) {
+					if (strcmp(out[existing].name, clean_nm) != 0)
+						out[existing].conflict = true;
+					if (!out[existing].ip[0] && clean_ip[0])
+						snprintf(out[existing].ip,
+							 sizeof(out[existing].ip),
+							 "%s", clean_ip);
+				} else if (n < cap) {
+					memset(&out[n], 0, sizeof(out[n]));
+					memcpy(out[n].mac, mac, 6);
+					out[n].has_mac = true;
+					snprintf(out[n].ip, sizeof(out[n].ip),
+						 "%s", clean_ip);
+					snprintf(out[n].name, sizeof(out[n].name),
+						 "%s", clean_nm);
+					n++;
+				}
+			}
+		}
+
+		if (!added_any_mac && clean_ip[0] && n < cap) {
+			size_t existing = n;
+			for (size_t k = 0; k < n; k++) {
+				if (!out[k].has_mac &&
+				    strcmp(out[k].ip, clean_ip) == 0) {
+					existing = k;
+					break;
+				}
+			}
+			if (existing < n) {
+				if (strcmp(out[existing].name, clean_nm) != 0)
+					out[existing].conflict = true;
+			} else {
+				memset(&out[n], 0, sizeof(out[n]));
+				out[n].has_mac = false;
+				snprintf(out[n].ip, sizeof(out[n].ip), "%s", clean_ip);
+				snprintf(out[n].name, sizeof(out[n].name), "%s", clean_nm);
+				n++;
+			}
+		}
+	}
+
+	zc_uci_free(&ddoc);
+	return n;
+}
+
+static void resolve_client_hostname(const uint8_t mac[6],
+				    const char *ip_hint,
+				    const struct dhcp_static_host *dhosts,
+				    size_t ndhost,
+				    const struct lease_entry *leases,
+				    size_t nlease,
+				    const struct zc_uci_doc *sqm_doc,
+				    const char *fallback_host,
+				    char *out, size_t out_sz)
+{
+	if (!out || out_sz == 0)
+		return;
+	out[0] = '\0';
+
+	/* 1. Highest priority: /etc/config/dhcp static lease remark/name (Issue #12) */
+	for (size_t d = 0; d < ndhost; d++) {
+		if (dhosts[d].has_mac && !dhosts[d].conflict &&
+		    memcmp(dhosts[d].mac, mac, 6) == 0 && dhosts[d].name[0]) {
+			utf8_copy_safe(out, out_sz, dhosts[d].name);
+			return;
+		}
+	}
+	if (ip_hint && *ip_hint) {
+		for (size_t d = 0; d < ndhost; d++) {
+			if (!dhosts[d].has_mac && !dhosts[d].conflict &&
+			    strcmp(dhosts[d].ip, ip_hint) == 0 && dhosts[d].name[0]) {
+				utf8_copy_safe(out, out_sz, dhosts[d].name);
+				return;
+			}
+		}
+	}
+
+	/* 2. Active DHCP lease hostname (/tmp/dhcp.leases) */
+	for (size_t l = 0; l < nlease; l++) {
+		if (memcmp(leases[l].mac, mac, 6) == 0 && leases[l].hostname[0]) {
+			utf8_copy_safe(out, out_sz, leases[l].hostname);
+			return;
+		}
+	}
+
+	/* 3. SQM mac_policy custom remark (skip policies with empty name) */
+	if (sqm_doc) {
+		char mac_s[20];
+		format_mac_str(mac, mac_s);
+		for (const struct zc_uci_sec *s = sqm_doc->secs; s; s = s->next) {
+			if (strcmp(s->type, "mac_policy") != 0)
+				continue;
+			if (!strcasecmp(zc_uci_get(s, "mac", ""), mac_s)) {
+				const char *nm = zc_uci_get(s, "name", "");
+				if (nm && *nm) {
+					utf8_copy_safe(out, out_sz, nm);
+					return;
+				}
+			}
+		}
+	}
+
+	/* 4. Historical cached hostname */
+	if (fallback_host && *fallback_host)
+		utf8_copy_safe(out, out_sz, fallback_host);
+}
 
 static size_t load_arp_table(struct arp_entry *out, size_t cap)
 {
@@ -706,6 +929,21 @@ static size_t load_ipv6_neigh(struct arp_entry *out, size_t cap)
 	return n;
 }
 
+static double parse_finite_double(const char *s, double fallback, bool non_neg)
+{
+	char *end = NULL;
+	double v;
+
+	if (!s || !*s)
+		return fallback;
+	v = strtod(s, &end);
+	if (end == s || !isfinite(v))
+		return fallback;
+	if (non_neg && v < 0.0)
+		return 0.0;
+	return v;
+}
+
 static bool resolve_mac_or_ip(const char *arg, uint8_t mac_out[6],
 			      char ip_out[64])
 {
@@ -713,6 +951,9 @@ static bool resolve_mac_or_ip(const char *arg, uint8_t mac_out[6],
 	size_t narp;
 
 	ip_out[0] = '\0';
+	if (!arg || !*arg)
+		return false;
+
 	if (parse_mac_str(arg, mac_out)) {
 		narp = load_arp_table(arps, 256);
 		for (size_t i = 0; i < narp; i++) {
@@ -721,7 +962,55 @@ static bool resolve_mac_or_ip(const char *arg, uint8_t mac_out[6],
 				break;
 			}
 		}
+		if (!ip_out[0]) {
+			size_t n6 = load_ipv6_neigh(arps, 256);
+			for (size_t i = 0; i < n6; i++) {
+				if (memcmp(arps[i].mac, mac_out, 6) == 0) {
+					snprintf(ip_out, 64, "%s", arps[i].ip);
+					break;
+				}
+			}
+		}
 		return true;
+	}
+
+	if (strchr(arg, ':') != NULL) {
+		struct in6_addr target6, cur6;
+		char canon[64];
+
+		if (inet_pton(AF_INET6, arg, &target6) != 1)
+			return false;
+		if (!inet_ntop(AF_INET6, &target6, canon, sizeof(canon)))
+			snprintf(canon, sizeof(canon), "%s", arg);
+
+		size_t n6 = load_ipv6_neigh(arps, 256);
+		for (size_t i = 0; i < n6; i++) {
+			if (inet_pton(AF_INET6, arps[i].ip, &cur6) == 1 &&
+			    memcmp(&cur6, &target6, sizeof(target6)) == 0) {
+				memcpy(mac_out, arps[i].mac, 6);
+				snprintf(ip_out, 64, "%s", canon);
+				return true;
+			}
+		}
+
+		struct zc_uci_doc doc6;
+		if (zc_uci_load(SQM_UCI_PATH, &doc6) == 0) {
+			for (const struct zc_uci_sec *s = doc6.secs; s; s = s->next) {
+				if (strcmp(s->type, "host_limit") != 0)
+					continue;
+				const char *sip = zc_uci_get(s, "ip", "");
+				const char *smac = zc_uci_get(s, "mac", "");
+				if (sip[0] && inet_pton(AF_INET6, sip, &cur6) == 1 &&
+				    memcmp(&cur6, &target6, sizeof(target6)) == 0 &&
+				    parse_mac_str(smac, mac_out)) {
+					snprintf(ip_out, 64, "%s", canon);
+					zc_uci_free(&doc6);
+					return true;
+				}
+			}
+			zc_uci_free(&doc6);
+		}
+		return false;
 	}
 
 	narp = load_arp_table(arps, 256);
@@ -1111,14 +1400,19 @@ static void find_static_host_limit(const struct zc_uci_doc *doc,
 
 static void find_client_limit_entry(const struct zc_uci_doc *cl_doc,
 				    const uint8_t mac[6],
-				    uint64_t *up_bps_out, uint64_t *dn_bps_out)
+				    uint64_t *up_bps_out, uint64_t *dn_bps_out,
+				    uint32_t *burst_out)
 {
 	*up_bps_out = 0ULL;
 	*dn_bps_out = 0ULL;
+	if (burst_out)
+		*burst_out = 0U;
 	if (!cl_doc)
 		return;
 	for (const struct zc_uci_sec *s = cl_doc->secs; s; s = s->next) {
 		if (strcmp(s->type, "client") != 0)
+			continue;
+		if (!zc_uci_get_bool(s, "enabled", true))
 			continue;
 		uint8_t m[6];
 		if (!parse_mac_str(zc_uci_get(s, "mac", ""), m))
@@ -1127,30 +1421,48 @@ static void find_client_limit_entry(const struct zc_uci_doc *cl_doc,
 			const char *u = zc_uci_get(s, "upload", "0");
 			const char *d = zc_uci_get(s, "download", "0");
 			char *eu = NULL, *ed = NULL;
-			unsigned long long uv = strtoull(u, &eu, 10);
-			unsigned long long dv = strtoull(d, &ed, 10);
-			if (eu && eu != u && *eu == '\0' && uv <= 1048576000ULL)
-				*up_bps_out = (uint64_t)uv;
-			if (ed && ed != d && *ed == '\0' && dv <= 1048576000ULL)
-				*dn_bps_out = (uint64_t)dv;
+			if (u[0] >= '0' && u[0] <= '9') {
+				errno = 0;
+				unsigned long long uv = strtoull(u, &eu, 10);
+				if (errno == 0 && eu && eu != u && *eu == '\0' &&
+				    uv <= 1048576000ULL)
+					*up_bps_out = (uint64_t)uv;
+			}
+			if (d[0] >= '0' && d[0] <= '9') {
+				errno = 0;
+				unsigned long long dv = strtoull(d, &ed, 10);
+				if (errno == 0 && ed && ed != d && *ed == '\0' &&
+				    dv <= 1048576000ULL)
+					*dn_bps_out = (uint64_t)dv;
+			}
+			if (burst_out) {
+				uint32_t b = zc_uci_get_u32(s, "burst_bytes", 0U);
+				if (b == 0U)
+					b = zc_uci_get_u32(s, "burst", 0U);
+				*burst_out = b;
+			}
 			return;
 		}
 	}
 }
 
-static void reconcile_orphan_mac_policers(const struct zc_uci_doc *doc,
-					  const uint8_t (*skip_macs)[6],
-					  size_t nskip)
+static int reconcile_orphan_mac_policers(const struct zc_uci_doc *doc,
+					 const uint8_t (*skip_macs)[6],
+					 size_t nskip)
 {
 	struct zte_npu_clients_resp *resp = calloc(1, sizeof(*resp));
 	struct zc_uci_doc cl_doc;
 	bool has_cl;
+	int err = 0;
 
 	if (!resp)
-		return;
+		return -ENOMEM;
 	has_cl = (zc_uci_load("/etc/config/client_limits", &cl_doc) == 0);
 	resp->version = ZTE_NPU_CTL_VERSION;
-	if (zc_npu_ctl_call(ZTE_NPU_CTL_IOC_GET_CLIENTS, resp, false) == 0) {
+	int grc = zc_npu_ctl_call(ZTE_NPU_CTL_IOC_GET_CLIENTS, resp, false);
+	if (grc < 0) {
+		err = grc;
+	} else {
 		for (uint32_t i = 0;
 		     i < resp->count && i < ZTE_NPU_CTL_MAX_CLIENTS; i++) {
 			const struct zte_npu_client_entry *ce = &resp->entries[i];
@@ -1169,36 +1481,48 @@ static void reconcile_orphan_mac_policers(const struct zc_uci_doc *doc,
 			find_static_host_limit(doc, ce->mac, &sup_k, &sdn_k);
 			uint64_t want_up = (uint64_t)sup_k * 125ULL;
 			uint64_t want_dn = (uint64_t)sdn_k * 125ULL;
+			uint32_t want_burst = 0U;
 			if (want_up == 0ULL && want_dn == 0ULL && has_cl)
 				find_client_limit_entry(&cl_doc, ce->mac,
-							&want_up, &want_dn);
+							&want_up, &want_dn,
+							&want_burst);
+			if (want_burst == 0U && (want_up > 0ULL || want_dn > 0ULL))
+				want_burst = ce->burst_bytes;
 			if (ce->upload_bps != want_up ||
-			    ce->download_bps != want_dn) {
+			    ce->download_bps != want_dn ||
+			    ((want_up > 0ULL || want_dn > 0ULL) &&
+			     ce->burst_bytes != want_burst)) {
 				struct zte_npu_client_req creq;
 				memset(&creq, 0, sizeof(creq));
 				memcpy(creq.mac, ce->mac, 6);
 				creq.upload_bps = want_up;
 				creq.download_bps = want_dn;
-				(void)zc_npu_ctl_call(ZTE_NPU_CTL_IOC_SET_CLIENT,
-						      &creq, true);
+				creq.burst_bytes = (want_up > 0ULL || want_dn > 0ULL) ?
+						   want_burst : 0U;
+				int src = zc_npu_ctl_call(ZTE_NPU_CTL_IOC_SET_CLIENT,
+							  &creq, true);
+				if (src < 0 && src != -ENOENT)
+					err = src;
 			}
 		}
 	}
 	if (has_cl)
 		zc_uci_free(&cl_doc);
 	free(resp);
+	return err;
 }
 
 /*
  * Synchronize active time-scheduled MAC policies to:
  *   1. Kernel timezone offset (`config tz_offset_min=...`)
- *   2. fw4 / nftables `inet zte_sqm` `@zte_mac_block`, `@zte_block_ip4`, `@zte_block_ip6`, `@zte_mac_vip`
+ *   2. fw4 / nftables `inet zte_sqm` `@zte_mac_block`, `@zte_block_ip4`, `@zte_block_ip6`, `@zte_mac_vip`, `@zte_mac_q0..q7`
  *   3. ZX279133 NPU hardware MAC policer (`ZTE_NPU_CTL_IOC_SET_CLIENT`) for `low` mode
  * Zero NAND writes: state cache lives exclusively in `/var/run/sqm-npu-mac-pol.state`.
  */
 struct eff_mac_pol {
 	uint8_t mac[6];
 	uint8_t act;
+	uint8_t target_q;
 	bool    no_quic;
 	bool    no_doh;
 	uint32_t up_k;
@@ -1224,6 +1548,7 @@ static size_t dedup_effective_mac_policies(const struct parsed_mac_pol *pols,
 		if (idx == neff) {
 			memset(&eff[neff], 0, sizeof(eff[neff]));
 			memcpy(eff[neff].mac, pols[i].mac, 6);
+			eff[neff].target_q = 1U;
 			neff++;
 		}
 		if (!pols[i].active_now)
@@ -1235,14 +1560,20 @@ static size_t dedup_effective_mac_policies(const struct parsed_mac_pol *pols,
 		/* L7-scoped or quota rules are enforced per-flow in nf_flow_table_sqm */
 		if (pols[i].has_l7_or_quota)
 			continue;
-		/* Whole-MAC priority: 1(block) > 2(low) > 3/4(vip/queue) */
+		/* Whole-MAC priority: 1(block) > 2(low) > 3/4(vip/queue); within 3/4 prefer lower queue */
 		uint8_t cur_a = eff[idx].act;
-		uint8_t new_a = (pols[i].action == 4U) ? 3U : pols[i].action;
+		uint8_t new_a = pols[i].action;
+		uint8_t new_q = (new_a == 4U) ? (pols[i].target_q & 7U) :
+				((new_a == 3U) ? (pols[i].target_q & 7U) : 1U);
 		bool take = (cur_a == 0U) ||
 			    (new_a == 1U) ||
-			    (new_a == 2U && cur_a != 1U);
+			    (new_a == 2U && cur_a != 1U) ||
+			    ((new_a == 3U || new_a == 4U) &&
+			     (cur_a == 3U || cur_a == 4U) &&
+			     new_q < eff[idx].target_q);
 		if (take) {
 			eff[idx].act = new_a;
+			eff[idx].target_q = new_q;
 			eff[idx].up_k = pols[i].up_kbps;
 			eff[idx].dn_k = pols[i].down_kbps;
 		}
@@ -1358,10 +1689,17 @@ static void append_mac_nft_set_elements(struct zc_buf *nb,
 						      neigh6[v].ip);
 				}
 			}
-		} else if (include_vip && eff[i].act == 3U) {
-			zc_buf_printf(nb,
-				      "add element inet zte_sqm zte_mac_vip { %s }\n",
-				      ms);
+		} else if (include_vip && (eff[i].act == 3U || eff[i].act == 4U)) {
+			uint8_t q = eff[i].target_q & 7U;
+			if (eff[i].act == 3U && q == 1U) {
+				zc_buf_printf(nb,
+					      "add element inet zte_sqm zte_mac_vip { %s }\n",
+					      ms);
+			} else {
+				zc_buf_printf(nb,
+					      "add element inet zte_sqm zte_mac_q%u { %s }\n",
+					      (unsigned int)q, ms);
+			}
 		}
 		if (eff[i].no_quic && eff[i].act != 1U) {
 			zc_buf_printf(nb,
@@ -1397,19 +1735,66 @@ static void save_mac_guard_sig_file(const struct zc_buf *sig_buf)
 		(void)unlink(tmp_s);
 }
 
+static void build_mac_guard_sig(struct zc_buf *sig_buf,
+				bool wan_en, bool is_smart, int tz_min,
+				uint64_t nh_sum, uint64_t nh_xor,
+				const struct eff_mac_pol *eff, size_t neff,
+				const struct parsed_mac_pol *pols, size_t npol)
+{
+	zc_buf_printf(sig_buf, "en=%u;smart=%u;tz=%d;nh=%016llx_%016llx;",
+		      wan_en ? 1U : 0U, is_smart ? 1U : 0U, tz_min,
+		      (unsigned long long)nh_sum,
+		      (unsigned long long)nh_xor);
+	for (size_t i = 0; i < neff; i++) {
+		char ms[20];
+		format_mac_str(eff[i].mac, ms);
+		zc_buf_printf(sig_buf, "%s:%u:%u:%u:%u:%u:%u;",
+			      ms, (unsigned int)eff[i].act,
+			      (unsigned int)eff[i].target_q,
+			      eff[i].up_k, eff[i].dn_k,
+			      eff[i].no_quic ? 1U : 0U,
+			      eff[i].no_doh ? 1U : 0U);
+	}
+	for (size_t i = 0; i < npol; i++) {
+		char ms[20];
+		format_mac_str(pols[i].mac, ms);
+		zc_buf_printf(sig_buf,
+			      "r%zu=%s:%u:%x:%u:%u:%x:%u:%u:%u:%u:%u:%u:%u:%u:%u:%u:%u:%u:%u:%x;",
+			      i, ms, (unsigned int)pols[i].action,
+			      (unsigned int)pols[i].days_mask,
+			      (unsigned int)pols[i].start_min,
+			      (unsigned int)pols[i].end_min,
+			      (unsigned int)pols[i].cat_mask,
+			      (unsigned int)pols[i].app_ids[0],
+			      (unsigned int)pols[i].app_ids[1],
+			      (unsigned int)pols[i].app_ids[2],
+			      (unsigned int)pols[i].app_ids[3],
+			      (unsigned int)pols[i].app_ids[4],
+			      (unsigned int)pols[i].app_ids[5],
+			      (unsigned int)pols[i].app_ids[6],
+			      (unsigned int)pols[i].app_ids[7],
+			      pols[i].up_kbps, pols[i].down_kbps,
+			      pols[i].quota_min, pols[i].quota_mb,
+			      (unsigned int)pols[i].target_q,
+			      (unsigned int)pols[i].flags);
+	}
+}
+
 static int sync_mac_policy_collect_and_apply_policers(const struct zc_uci_doc *doc,
 						      const struct eff_mac_pol *eff,
 						      size_t neff)
 {
 	uint64_t eff_up_bps[ZTE_NPU_SQM_MAX_MPOL_BATCH];
 	uint64_t eff_dn_bps[ZTE_NPU_SQM_MAX_MPOL_BATCH];
+	uint32_t eff_burst[ZTE_NPU_SQM_MAX_MPOL_BATCH];
 	uint8_t skip_macs[ZTE_NPU_SQM_MAX_MPOL_BATCH][6];
 	struct zc_uci_doc cl_doc;
 	bool has_cl = (zc_uci_load("/etc/config/client_limits", &cl_doc) == 0);
 	bool need_mac_flag = false;
+	int err = 0;
 
 	for (size_t i = 0; i < neff; i++) {
-		uint32_t up_k = 0U, dn_k = 0U;
+		uint32_t up_k = 0U, dn_k = 0U, burst = 0U;
 		uint64_t up_bps = 0ULL, dn_bps = 0ULL;
 		memcpy(skip_macs[i], eff[i].mac, 6);
 		if (eff[i].act == 2U) {
@@ -1421,10 +1806,12 @@ static int sync_mac_policy_collect_and_apply_policers(const struct zc_uci_doc *d
 			dn_bps = (uint64_t)dn_k * 125ULL;
 			if (up_bps == 0ULL && dn_bps == 0ULL && has_cl)
 				find_client_limit_entry(&cl_doc, eff[i].mac,
-							&up_bps, &dn_bps);
+							&up_bps, &dn_bps,
+							&burst);
 		}
 		eff_up_bps[i] = up_bps;
 		eff_dn_bps[i] = dn_bps;
+		eff_burst[i] = burst;
 		if (up_bps > 0ULL || dn_bps > 0ULL)
 			need_mac_flag = true;
 	}
@@ -1438,10 +1825,12 @@ static int sync_mac_policy_collect_and_apply_policers(const struct zc_uci_doc *d
 			.flags_val = ZTE_NPU_QOS_F_MAC_LIMIT_ENABLED,
 		};
 		int frc = zc_npu_ctl_call(ZTE_NPU_CTL_IOC_QOS_OP, &fl, true);
-		if (frc < 0)
+		if (frc < 0) {
 			fprintf(stderr,
 				"sqm-npu-ctl: enable mac_limit flag failed: %s\n",
 				strerror(-frc));
+			err = frc;
+		}
 	}
 	for (size_t i = 0; i < neff; i++) {
 		struct zte_npu_client_req creq;
@@ -1449,6 +1838,8 @@ static int sync_mac_policy_collect_and_apply_policers(const struct zc_uci_doc *d
 		memcpy(creq.mac, eff[i].mac, 6);
 		creq.upload_bps = eff_up_bps[i];
 		creq.download_bps = eff_dn_bps[i];
+		creq.burst_bytes = (eff_up_bps[i] > 0ULL || eff_dn_bps[i] > 0ULL) ?
+				   eff_burst[i] : 0U;
 		int crc = zc_npu_ctl_call(ZTE_NPU_CTL_IOC_SET_CLIENT, &creq, true);
 		if (crc < 0 && crc != -ENOENT) {
 			char ms[20];
@@ -1456,10 +1847,14 @@ static int sync_mac_policy_collect_and_apply_policers(const struct zc_uci_doc *d
 			fprintf(stderr,
 				"sqm-npu-ctl: apply mac policer %s failed: %s\n",
 				ms, strerror(-crc));
+			if (err == 0)
+				err = crc;
 		}
 	}
-	reconcile_orphan_mac_policers(doc, skip_macs, neff);
-	return 0;
+	int rrc = reconcile_orphan_mac_policers(doc, skip_macs, neff);
+	if (rrc < 0 && err == 0)
+		err = rrc;
+	return err;
 }
 
 static int sync_mac_policy_runtime(const struct zc_uci_doc *opt_doc, bool force_apply)
@@ -1487,10 +1882,33 @@ static int sync_mac_policy_runtime(const struct zc_uci_doc *opt_doc, bool force_
 	const struct zc_uci_sec *wan = zc_uci_find_named(doc, "wan", "wan");
 	bool wan_en = wan && zc_uci_get_bool(wan, "enabled", false);
 	bool is_smart = wan_en && strcasecmp(zc_uci_get(wan, "profile", "smart"), "balanced") != 0;
-	if (!wan_en && npol == 0U) {
+	if (!wan_en) {
+		char st_rel[384], gf_rel[384];
+		const char *st_path = zc_rel_path(MAC_GUARD_STATE_PATH, st_rel, sizeof(st_rel));
+		const char *gf_path = zc_rel_path(MAC_GUARD_FLAG_PATH, gf_rel, sizeof(gf_rel));
+		if (!force_apply && access(st_path, F_OK) != 0 && access(gf_path, F_OK) != 0) {
+			if (loaded_local)
+				zc_uci_free(&local_doc);
+			return 0;
+		}
+		int cerr = 0;
+		if (zc_npu_sqm_cmd("mac-policy clear\n", 17U) < 0)
+			cerr = 1;
+		if (reconcile_orphan_mac_policers(doc, NULL, 0) < 0)
+			cerr = 1;
+		if (zc_root_prefix()[0] || access("/usr/sbin/nft", X_OK) == 0) {
+			const char *del_nft = "table inet zte_sqm\ndelete table inet zte_sqm\n";
+			char *nav[] = { "/usr/sbin/nft", "-f", "-", NULL };
+			if (zc_exec_pipe_stdin(nav, del_nft, strlen(del_nft)) < 0)
+				cerr = 1;
+		}
+		if (cerr == 0) {
+			(void)unlink(st_path);
+			(void)unlink(gf_path);
+		}
 		if (loaded_local)
 			zc_uci_free(&local_doc);
-		return 0;
+		return cerr;
 	}
 
 	struct eff_mac_pol eff[ZTE_NPU_SQM_MAX_MPOL_BATCH];
@@ -1511,33 +1929,8 @@ static int sync_mac_policy_runtime(const struct zc_uci_doc *opt_doc, bool force_
 	/* Build deterministic state signature including live IPv4/IPv6 neighbor hash */
 	struct zc_buf sig_buf;
 	zc_buf_init(&sig_buf, 512);
-	zc_buf_printf(&sig_buf, "tz=%d;nh=%016llx_%016llx;",
-		      tz_min,
-		      (unsigned long long)nh_sum,
-		      (unsigned long long)nh_xor);
-	for (size_t i = 0; i < neff; i++) {
-		char ms[20];
-		format_mac_str(eff[i].mac, ms);
-		zc_buf_printf(&sig_buf, "%s:%u:%u:%u:%u:%u;",
-			      ms, (unsigned int)eff[i].act,
-			      eff[i].up_k, eff[i].dn_k,
-			      eff[i].no_quic ? 1U : 0U,
-			      eff[i].no_doh ? 1U : 0U);
-	}
-	for (size_t i = 0; i < npol; i++) {
-		char ms[20];
-		format_mac_str(pols[i].mac, ms);
-		zc_buf_printf(&sig_buf, "r%zu=%s:%u:%x:%u:%u:%x:%u:%u:%u:%u:%x;",
-			      i, ms, (unsigned int)pols[i].action,
-			      (unsigned int)pols[i].days_mask,
-			      (unsigned int)pols[i].start_min,
-			      (unsigned int)pols[i].end_min,
-			      (unsigned int)pols[i].cat_mask,
-			      (unsigned int)pols[i].app_ids[0],
-			      pols[i].quota_min, pols[i].quota_mb,
-			      (unsigned int)pols[i].target_q,
-			      (unsigned int)pols[i].flags);
-	}
+	build_mac_guard_sig(&sig_buf, wan_en, is_smart, tz_min,
+			    nh_sum, nh_xor, eff, neff, pols, npol);
 
 	char st_rel[384];
 	const char *st_path = zc_rel_path(MAC_GUARD_STATE_PATH, st_rel, sizeof(st_rel));
@@ -1573,6 +1966,8 @@ static int sync_mac_policy_runtime(const struct zc_uci_doc *opt_doc, bool force_
 		}
 	}
 
+	int err = 0;
+
 	/* 1. Sync kernel timezone offset & MAC L7/time rules (preserves daily quota counters) */
 	{
 		struct zc_buf kb;
@@ -1583,13 +1978,14 @@ static int sync_mac_policy_runtime(const struct zc_uci_doc *opt_doc, bool force_
 				continue;
 			emit_kernel_mac_policy_line(&kb, &pols[i]);
 		}
-		if (!kb.oom && kb.data)
-			(void)zc_npu_sqm_cmd(kb.data, kb.len);
+		if (kb.oom || !kb.data || zc_npu_sqm_cmd(kb.data, kb.len) < 0)
+			err = 1;
 		zc_buf_free(&kb);
 	}
 
 	/* 2. Apply MAC policers & clear orphans */
-	(void)sync_mac_policy_collect_and_apply_policers(doc, eff, neff);
+	if (sync_mac_policy_collect_and_apply_policers(doc, eff, neff) < 0)
+		err = 1;
 
 	/* 3. Single-transaction atomic flush + add on nftables MAC sets */
 	if (zc_root_prefix()[0] || access("/usr/sbin/nft", X_OK) == 0) {
@@ -1601,14 +1997,20 @@ static int sync_mac_policy_runtime(const struct zc_uci_doc *opt_doc, bool force_
 			    "flush set inet zte_sqm zte_block_ip6\n"
 			    "flush set inet zte_sqm zte_mac_noquic\n"
 			    "flush set inet zte_sqm zte_mac_nodoh\n");
-		if (is_smart)
+		if (is_smart) {
 			zc_buf_puts(&nb, "flush set inet zte_sqm zte_mac_vip\n");
+			for (unsigned int q = 0U; q < 8U; q++)
+				zc_buf_printf(&nb, "flush set inet zte_sqm zte_mac_q%u\n", q);
+		}
 		append_mac_nft_set_elements(&nb, eff, neff, arps, narp,
 					    leases, nlease, neigh6, nneigh6,
 					    is_smart);
-		if (!nb.oom && nb.data) {
+		if (nb.oom || !nb.data) {
+			err = 1;
+		} else {
 			char *nav[] = { "/usr/sbin/nft", "-f", "-", NULL };
-			(void)zc_exec_pipe_stdin(nav, nb.data, nb.len);
+			if (zc_exec_pipe_stdin(nav, nb.data, nb.len) < 0)
+				err = 1;
 		}
 		zc_buf_free(&nb);
 	}
@@ -1617,11 +2019,12 @@ static int sync_mac_policy_runtime(const struct zc_uci_doc *opt_doc, bool force_
 	free(leases);
 	free(neigh6);
 
-	save_mac_guard_sig_file(&sig_buf);
+	if (err == 0)
+		save_mac_guard_sig_file(&sig_buf);
 	zc_buf_free(&sig_buf);
 	if (loaded_local)
 		zc_uci_free(&local_doc);
-	return 0;
+	return err;
 }
 
 struct rule_hit {
@@ -2030,11 +2433,11 @@ static int cmd_status_json(void)
 					else if (!strcmp(tok, "dl_kbps"))
 						ar_dl = (uint32_t)strtoul(eq, NULL, 10);
 					else if (!strcmp(tok, "rtt_ms"))
-						ar_rtt = strtod(eq, NULL);
+						ar_rtt = parse_finite_double(eq, 0.0, true);
 					else if (!strcmp(tok, "base_ms"))
-						ar_base = strtod(eq, NULL);
+						ar_base = parse_finite_double(eq, 0.0, true);
 					else if (!strcmp(tok, "delta_ms"))
-						ar_delta = strtod(eq, NULL);
+						ar_delta = parse_finite_double(eq, 0.0, false);
 					else if (!strcmp(tok, "ul_qlen"))
 						ar_uq = (uint32_t)strtoul(eq, NULL, 10);
 					else if (!strcmp(tok, "dl_qlen"))
@@ -2197,9 +2600,13 @@ static int cmd_status_json(void)
 		zc_buf_json_str(&jb, cidr_s);
 	}
 	zc_buf_puts(&jb, "],\"flow_caps\":");
-	append_flow_caps_json(&jb, &app_cat, fcaps, snap->out_flow_caps);
-	zc_buf_puts(&jb, ",\"app_limits\":");
-	append_app_limits_json(&jb, &app_cat, NULL, fcaps, snap->out_flow_caps);
+	{
+		uint32_t out_fcaps = snap->out_flow_caps <= fcap_cap ?
+				     snap->out_flow_caps : fcap_cap;
+		append_flow_caps_json(&jb, &app_cat, fcaps, out_fcaps);
+		zc_buf_puts(&jb, ",\"app_limits\":");
+		append_app_limits_json(&jb, &app_cat, NULL, fcaps, out_fcaps);
+	}
 	zc_buf_puts(&jb, ",\"host_limits\":");
 	append_host_limits_json(&jb, cl_resp);
 	zc_buf_puts(&jb, ",\"app_hits\":[");
@@ -2249,6 +2656,8 @@ static int cmd_status_json(void)
 
 /* --- Per-MAC Client Behavior, Low-Wear Daily History & Time-Policy Snapshot (0x09) --- */
 struct hist_host_ctx {
+	const struct dhcp_static_host *dhosts;
+	size_t ndhost;
 	const struct lease_entry *leases;
 	size_t nlease;
 	const struct zc_uci_doc *doc;
@@ -2258,7 +2667,6 @@ static void hist_lookup_hostname(const uint8_t mac[6], char *out,
 				 size_t out_sz, void *vctx)
 {
 	const struct hist_host_ctx *ctx = (const struct hist_host_ctx *)vctx;
-	char mac_s[20];
 
 	if (!out || out_sz == 0)
 		return;
@@ -2266,28 +2674,9 @@ static void hist_lookup_hostname(const uint8_t mac[6], char *out,
 	if (!ctx)
 		return;
 
-	for (size_t l = 0; l < ctx->nlease; l++) {
-		if (memcmp(ctx->leases[l].mac, mac, 6) == 0 &&
-		    ctx->leases[l].hostname[0]) {
-			snprintf(out, out_sz, "%.*s", (int)(out_sz - 1U),
-				 ctx->leases[l].hostname);
-			return;
-		}
-	}
-	if (ctx->doc) {
-		format_mac_str(mac, mac_s);
-		for (const struct zc_uci_sec *s = ctx->doc->secs; s; s = s->next) {
-			if (strcmp(s->type, "mac_policy") != 0)
-				continue;
-			if (!strcasecmp(zc_uci_get(s, "mac", ""), mac_s)) {
-				const char *nm = zc_uci_get(s, "name", "");
-				if (nm && *nm)
-					snprintf(out, out_sz, "%.*s",
-						 (int)(out_sz - 1U), nm);
-				return;
-			}
-		}
-	}
+	resolve_client_hostname(mac, NULL, ctx->dhosts, ctx->ndhost,
+				ctx->leases, ctx->nlease, ctx->doc, NULL,
+				out, out_sz);
 }
 
 static const char *mac_pol_state_str(uint8_t s)
@@ -2318,35 +2707,46 @@ static int cmd_hist_flush(bool force, bool emit_json)
 	struct zte_npu_sqm_mac_snap_req mreq;
 	struct zte_npu_sqm_mac_rec *macs = calloc(SQM_HIST_MAX_MACS, sizeof(*macs));
 	struct lease_entry *leases = calloc(128, sizeof(*leases));
-	if (!macs || !leases) {
+	struct dhcp_static_host *dhosts = calloc(256, sizeof(*dhosts));
+	if (!macs || !leases || !dhosts) {
 		free(macs);
 		free(leases);
+		free(dhosts);
 		return 1;
-	}
-
-	memset(&mreq, 0, sizeof(mreq));
-	mreq.version = ZTE_NPU_CTL_VERSION;
-	mreq.max_macs = SQM_HIST_MAX_MACS;
-	mreq.macs_ptr = (uint64_t)(uintptr_t)macs;
-
-	uint32_t live_cnt = 0U;
-	if (zc_npu_ctl_call(ZTE_NPU_CTL_IOC_SQM_MAC_SNAP, &mreq, false) == 0) {
-		live_cnt = mreq.out_macs <= SQM_HIST_MAX_MACS ?
-			   mreq.out_macs : SQM_HIST_MAX_MACS;
 	}
 
 	struct zc_uci_doc doc;
 	bool have_uci = (zc_uci_load(SQM_UCI_PATH, &doc) == 0);
 	size_t nlease = load_dhcp_leases(leases, 128);
+	size_t ndhost = load_dhcp_static_hosts(dhosts, 256);
 	struct hist_host_ctx hctx = {
+		.dhosts = dhosts,
+		.ndhost = ndhost,
 		.leases = leases,
 		.nlease = nlease,
 		.doc = have_uci ? &doc : NULL,
 	};
 
 	bool wrote = false;
-	int rc = sqm_hist_flush_live(macs, live_cnt, have_uci ? &doc : NULL,
-				     hist_lookup_hostname, &hctx, force, &wrote);
+	int rc = -EIO;
+	int ltok = sqm_hist_lock_acquire();
+	if (ltok < 0) {
+		rc = ltok;
+	} else {
+		memset(&mreq, 0, sizeof(mreq));
+		mreq.version = ZTE_NPU_CTL_VERSION;
+		mreq.max_macs = SQM_HIST_MAX_MACS;
+		mreq.macs_ptr = (uint64_t)(uintptr_t)macs;
+
+		uint32_t live_cnt = 0U;
+		if (zc_npu_ctl_call(ZTE_NPU_CTL_IOC_SQM_MAC_SNAP, &mreq, false) == 0) {
+			live_cnt = mreq.out_macs <= SQM_HIST_MAX_MACS ?
+				   mreq.out_macs : SQM_HIST_MAX_MACS;
+		}
+		rc = sqm_hist_flush_live(macs, live_cnt, have_uci ? &doc : NULL,
+					 hist_lookup_hostname, &hctx, force, &wrote);
+		sqm_hist_lock_release(ltok);
+	}
 	if (emit_json)
 		printf("{\"ok\":%s,\"flushed\":%s}\n",
 		       rc == 0 ? "true" : "false",
@@ -2354,6 +2754,7 @@ static int cmd_hist_flush(bool force, bool emit_json)
 
 	if (have_uci)
 		zc_uci_free(&doc);
+	free(dhosts);
 	free(leases);
 	free(macs);
 	return rc == 0 ? 0 : 1;
@@ -2400,9 +2801,13 @@ static int cmd_hist_clear(int argc, char **argv)
 	uint32_t del_cnt = 0U;
 	uint64_t freed = 0ULL;
 	bool incl_today = false;
+	int ltok = sqm_hist_lock_acquire();
+	if (ltok < 0)
+		return 1;
 	(void)sqm_hist_clear_range(start_ymd, end_ymd, &del_cnt, &freed, &incl_today);
 	if (incl_today)
 		(void)zc_npu_sqm_cmd("mac-stats clear all\n", 20U);
+	sqm_hist_lock_release(ltok);
 
 	printf("{\"deleted_files\":%u,\"freed_bytes\":%llu,\"cleared_live\":%s}\n",
 	       (unsigned int)del_cnt,
@@ -2431,21 +2836,29 @@ static int cmd_mac_clear(int argc, char **argv)
 	int n = snprintf(cmd, sizeof(cmd), "mac-stats clear %s\n", target);
 	if (n < 0 || (size_t)n >= sizeof(cmd))
 		return 1;
-	int rc = zc_npu_sqm_cmd(cmd, (size_t)n);
-	if (rc < 0)
+
+	int ltok = sqm_hist_lock_acquire();
+	if (ltok < 0)
 		return 1;
+	int rc = zc_npu_sqm_cmd(cmd, (size_t)n);
+	if (rc < 0) {
+		sqm_hist_lock_release(ltok);
+		return 1;
+	}
 
 	if (is_all) {
 		uint32_t today = sqm_hist_today_ymd(NULL);
-		if (today >= 20240101U)
+		if (today >= 20240101U) {
 			(void)sqm_hist_clear_range(today, today, NULL, NULL, NULL);
-		else {
+		} else {
+			/* Fallback: clear base-anchored today if clock temporarily unsynced */
 			char base_rel[384];
 			(void)unlink(zc_rel_path(SQM_HIST_BASE_PATH, base_rel, sizeof(base_rel)));
 		}
 	} else {
 		(void)sqm_hist_clear_today_mac(mac);
 	}
+	sqm_hist_lock_release(ltok);
 	return 0;
 }
 
@@ -2573,11 +2986,12 @@ static int cmd_mac_snap_json(int argc, char **argv)
 	struct sqm_hist_meta *hmeta = calloc(1, sizeof(*hmeta));
 	struct lease_entry *leases = calloc(128, sizeof(*leases));
 	struct arp_entry *arps = calloc(128, sizeof(*arps));
+	struct dhcp_static_host *dhosts = calloc(256, sizeof(*dhosts));
 
 	if (!macs || !rules || !audits || !fsnap || !fcaps ||
-	    !htbl || !hmeta || !leases || !arps) {
+	    !htbl || !hmeta || !leases || !arps || !dhosts) {
 		free(macs); free(rules); free(audits); free(fsnap); free(fcaps);
-		free(htbl); free(hmeta); free(leases); free(arps);
+		free(htbl); free(hmeta); free(leases); free(arps); free(dhosts);
 		return 1;
 	}
 
@@ -2595,6 +3009,10 @@ static int cmd_mac_snap_json(int argc, char **argv)
 	fsnap->flow_caps_ptr = (uint64_t)(uintptr_t)fcaps;
 	(void)zc_npu_ctl_call(ZTE_NPU_CTL_IOC_SQM_SNAP, fsnap, false);
 
+	struct zc_uci_doc doc;
+	bool have_uci = (zc_uci_load(SQM_UCI_PATH, &doc) == 0);
+
+	int hsh = sqm_hist_lock_acquire_shared();
 	bool ok = (zc_npu_ctl_call(ZTE_NPU_CTL_IOC_SQM_MAC_SNAP, &mreq, false) == 0);
 	if (!ok) {
 		struct tm lt;
@@ -2606,16 +3024,17 @@ static int cmd_mac_snap_json(int argc, char **argv)
 	uint32_t live_cnt = (ok && mreq.out_macs <= SQM_HIST_MAX_MACS) ?
 			    mreq.out_macs : (ok ? SQM_HIST_MAX_MACS : 0U);
 
-	struct zc_uci_doc doc;
-	bool have_uci = (zc_uci_load(SQM_UCI_PATH, &doc) == 0);
 	(void)sqm_hist_query_range(macs, live_cnt, have_uci ? &doc : NULL,
 				   start_ymd, end_ymd, htbl, hmeta);
+	if (hsh > 0)
+		sqm_hist_lock_release(hsh);
 
 	struct zc_oaf_catalog app_cat;
 	(void)zc_oaf_catalog_load_tmpfs(&app_cat);
 
 	size_t nlease = load_dhcp_leases(leases, 128);
 	size_t narp = load_arp_table(arps, 128);
+	size_t ndhost = load_dhcp_static_hosts(dhosts, 256);
 
 	struct zc_buf jb;
 	zc_buf_init(&jb, 16384);
@@ -2650,8 +3069,6 @@ static int cmd_mac_snap_json(int argc, char **argv)
 			if (memcmp(leases[l].mac, mr->mac, 6) == 0) {
 				if (!ip_s[0])
 					snprintf(ip_s, sizeof(ip_s), "%s", leases[l].ip);
-				if (leases[l].hostname[0])
-					snprintf(host_s, sizeof(host_s), "%s", leases[l].hostname);
 				break;
 			}
 		}
@@ -2663,20 +3080,19 @@ static int cmd_mac_snap_json(int argc, char **argv)
 				}
 			}
 		}
-		if (have_uci && !host_s[0]) {
-			for (const struct zc_uci_sec *s = doc.secs; s; s = s->next) {
-				if (strcmp(s->type, "mac_policy") != 0)
-					continue;
-				if (!strcasecmp(zc_uci_get(s, "mac", ""), mac_s)) {
-					const char *nm = zc_uci_get(s, "name", "");
-					if (nm && *nm)
-						snprintf(host_s, sizeof(host_s), "%s", nm);
+		if (!ip_s[0]) {
+			for (size_t d = 0; d < ndhost; d++) {
+				if (dhosts[d].has_mac && memcmp(dhosts[d].mac, mr->mac, 6) == 0 &&
+				    dhosts[d].ip[0]) {
+					snprintf(ip_s, sizeof(ip_s), "%s", dhosts[d].ip);
 					break;
 				}
 			}
 		}
-		if (!host_s[0] && mr->hostname[0])
-			snprintf(host_s, sizeof(host_s), "%s", mr->hostname);
+		resolve_client_hostname(mr->mac, ip_s, dhosts, ndhost,
+					leases, nlease,
+					have_uci ? &doc : NULL, mr->hostname,
+					host_s, sizeof(host_s));
 
 		if (i > 0)
 			zc_buf_puts(&jb, ",");
@@ -2804,7 +3220,7 @@ static int cmd_mac_snap_json(int argc, char **argv)
 	}
 	zc_buf_puts(&jb, "],\"app_limits\":");
 	append_app_limits_json(&jb, &app_cat, have_uci ? &doc : NULL,
-			       fcaps, fsnap->out_flow_caps);
+			       fcaps, fsnap->out_flow_caps <= 256U ? fsnap->out_flow_caps : 256U);
 	zc_buf_puts(&jb, ",\"audit\":[");
 	uint32_t acnt = mreq.out_audits <= ZTE_NPU_SQM_MAX_AUDIT_BATCH ?
 			mreq.out_audits : ZTE_NPU_SQM_MAX_AUDIT_BATCH;
@@ -2815,12 +3231,10 @@ static int cmd_mac_snap_json(int argc, char **argv)
 		bool acust = false;
 
 		format_mac_str(ar->mac, mac_s);
-		for (size_t l = 0; l < nlease; l++) {
-			if (memcmp(leases[l].mac, ar->mac, 6) == 0 && leases[l].hostname[0]) {
-				snprintf(host_s, sizeof(host_s), "%s", leases[l].hostname);
-				break;
-			}
-		}
+		resolve_client_hostname(ar->mac, NULL, dhosts, ndhost,
+					leases, nlease,
+					have_uci ? &doc : NULL, NULL,
+					host_s, sizeof(host_s));
 		if (ar->app_id > 0U)
 			zc_oaf_resolve_label(&app_cat, ar->app_id, acid, NULL,
 					     &acid, &acust, app_n, sizeof(app_n),
@@ -2905,6 +3319,7 @@ static int cmd_mac_snap_json(int argc, char **argv)
 	free(hmeta);
 	free(leases);
 	free(arps);
+	free(dhosts);
 	return 0;
 }
 
@@ -2971,6 +3386,100 @@ static bool is_private_lan_addr(bool is_v6, const uint8_t a[16])
 		return false;
 	}
 	return (a[0] & 0xfeU) == 0xfcU || (a[0] == 0xfeU && (a[1] & 0xc0U) == 0x80U);
+}
+
+struct lan_v6_prefix {
+	uint8_t addr[16];
+	uint8_t plen;
+};
+
+static bool ipv6_prefix_match(const uint8_t a[16], const uint8_t pfx[16],
+			      uint8_t plen)
+{
+	if (plen > 128U)
+		return false;
+	uint8_t full = plen / 8U;
+	uint8_t rem = plen % 8U;
+	if (full > 0U && memcmp(a, pfx, full) != 0)
+		return false;
+	if (rem > 0U) {
+		uint8_t mask = (uint8_t)(0xffU << (8U - rem));
+		if ((a[full] & mask) != (pfx[full] & mask))
+			return false;
+	}
+	return true;
+}
+
+static uint8_t netmask_v6_plen(const uint8_t m[16])
+{
+	uint8_t plen = 0U;
+	for (int i = 0; i < 16; i++) {
+		uint8_t b = m[i];
+		if (b == 0xffU) {
+			plen += 8U;
+		} else {
+			while (b & 0x80U) {
+				plen++;
+				b <<= 1;
+			}
+			break;
+		}
+	}
+	return plen;
+}
+
+static size_t collect_lan_v6_prefixes(struct lan_v6_prefix *out, size_t cap)
+{
+	if (!out || cap == 0U || zc_root_prefix()[0])
+		return 0U;
+	struct ifaddrs *ifas = NULL;
+	if (getifaddrs(&ifas) != 0 || !ifas)
+		return 0U;
+
+	size_t n = 0U;
+	for (struct ifaddrs *ifa = ifas; ifa && n < cap; ifa = ifa->ifa_next) {
+		if (!ifa->ifa_name || !ifa->ifa_addr || !ifa->ifa_netmask)
+			continue;
+		if (ifa->ifa_addr->sa_family != AF_INET6)
+			continue;
+		if (strncmp(ifa->ifa_name, "br-lan", 6) != 0 &&
+		    strncmp(ifa->ifa_name, "lan", 3) != 0)
+			continue;
+		const struct sockaddr_in6 *sa =
+			(const struct sockaddr_in6 *)ifa->ifa_addr;
+		const struct sockaddr_in6 *nm =
+			(const struct sockaddr_in6 *)ifa->ifa_netmask;
+		if (IN6_IS_ADDR_UNSPECIFIED(&sa->sin6_addr) ||
+		    IN6_IS_ADDR_LOOPBACK(&sa->sin6_addr) ||
+		    IN6_IS_ADDR_LINKLOCAL(&sa->sin6_addr) ||
+		    IN6_IS_ADDR_MULTICAST(&sa->sin6_addr))
+			continue;
+		uint8_t plen = netmask_v6_plen(nm->sin6_addr.s6_addr);
+		if (plen == 0U || plen >= 128U)
+			continue;
+		memcpy(out[n].addr, sa->sin6_addr.s6_addr, 16);
+		out[n].plen = plen;
+		n++;
+	}
+	freeifaddrs(ifas);
+	return n;
+}
+
+static bool is_lan_v6_addr(const uint8_t a[16],
+			   const uint8_t (*neigh6)[16], size_t n_neigh6,
+			   const struct lan_v6_prefix *pfxs, size_t n_pfxs)
+{
+	if (is_private_lan_addr(true, a))
+		return true;
+	for (size_t i = 0; i < n_neigh6; i++) {
+		if (memcmp(a, neigh6[i], 16) == 0)
+			return true;
+	}
+	for (size_t i = 0; i < n_pfxs; i++) {
+		if (ipv6_prefix_match(a, pfxs[i].addr, pfxs[i].plen))
+			return true;
+	}
+	return false;
 }
 
 static void decode_sqm_ct_mark(uint32_t mark, uint8_t *q_out, const char **orig_out)
@@ -3155,6 +3664,22 @@ static int cmd_connections_json(void)
 	size_t n_conns = 0;
 	uint32_t total_ct = 0;
 
+	uint8_t neigh6_bin[256][16];
+	size_t n_neigh6 = 0U;
+	{
+		struct arp_entry *n6_raw = calloc(256, sizeof(*n6_raw));
+		if (n6_raw) {
+			size_t raw_cnt = load_ipv6_neigh(n6_raw, 256);
+			for (size_t i = 0; i < raw_cnt && n_neigh6 < 256U; i++) {
+				if (inet_pton(AF_INET6, n6_raw[i].ip, neigh6_bin[n_neigh6]) == 1)
+					n_neigh6++;
+			}
+			free(n6_raw);
+		}
+	}
+	struct lan_v6_prefix lan_v6_pfxs[16];
+	size_t n_lan_v6_pfxs = collect_lan_v6_prefixes(lan_v6_pfxs, 16);
+
 	char ct_rel[384];
 	FILE *cf = fopen(zc_rel_path("/proc/net/nf_conntrack", ct_rel, sizeof(ct_rel)), "r");
 	if (cf && conns) {
@@ -3240,8 +3765,16 @@ static int cmd_connections_json(void)
 			ci->sport = (uint16_t)o_sp;
 			ci->dport = (uint16_t)o_dp;
 
-			bool orig_lan = is_private_lan_addr(is_v6, oa_s) ||
-					(!is_private_lan_addr(is_v6, ra_s) && o_sp >= 1024U);
+			const uint8_t *dst_a = r_src[0] ? ra_s : oa_d;
+			bool src_lan = is_v6 ?
+				is_lan_v6_addr(oa_s, (const uint8_t (*)[16])neigh6_bin,
+					       n_neigh6, lan_v6_pfxs, n_lan_v6_pfxs) :
+				is_private_lan_addr(false, oa_s);
+			bool dst_lan = is_v6 ?
+				is_lan_v6_addr(dst_a, (const uint8_t (*)[16])neigh6_bin,
+					       n_neigh6, lan_v6_pfxs, n_lan_v6_pfxs) :
+				is_private_lan_addr(false, dst_a);
+			bool orig_lan = src_lan ? true : (dst_lan ? false : (o_sp >= 1024U));
 			if (orig_lan) {
 				snprintf(ci->lan_ip, sizeof(ci->lan_ip), "%s", o_src);
 				ci->lan_port = (uint16_t)o_sp;
@@ -3404,8 +3937,10 @@ static int cmd_connections_json(void)
 		      (unsigned int)(snap->cap_buckets_max ? snap->cap_buckets_max : 2028U));
 	{
 		struct zc_oaf_catalog c_cat;
+		uint32_t out_fcaps = snap->out_flow_caps <= fcap_cap ?
+				     snap->out_flow_caps : fcap_cap;
 		(void)zc_oaf_catalog_load_tmpfs(&c_cat);
-		append_flow_caps_json(&jb, &c_cat, fcaps, snap->out_flow_caps);
+		append_flow_caps_json(&jb, &c_cat, fcaps, out_fcaps);
 		zc_oaf_catalog_free(&c_cat);
 	}
 	zc_buf_puts(&jb, ",\"host_limits\":");
@@ -3463,37 +3998,102 @@ static int cmd_connections_json(void)
 }
 
 /* --- Policy / OAF / nftables Pipe Engine --- */
-static void sync_dnsmasq_sets(bool enable_dns, const struct zc_buf *dnsmasq_rules)
+static size_t collect_dnsmasq_confdirs(char dirs[][256], size_t cap)
 {
-	char rel[384], dir_rel[384];
-	const char *target = zc_rel_path(DNSMASQ_SET_PATH, rel, sizeof(rel));
+	size_t n = 0;
+	char tmp_rel[384];
 
-	if (!enable_dns || !dnsmasq_rules || dnsmasq_rules->len == 0) {
-		if (unlink(target) == 0 && !zc_root_prefix()[0] &&
-		    access("/etc/init.d/dnsmasq", X_OK) == 0) {
-			char *av[] = { "/etc/init.d/dnsmasq", "reload", NULL };
-			struct zc_buf dummy;
-			zc_buf_init(&dummy, 128);
-			(void)zc_exec_capture(av, &dummy);
-			zc_buf_free(&dummy);
+	/* 1. Scan active /tmp/dnsmasq*.d directories created by OpenWrt dnsmasq.init */
+	DIR *dp = opendir(zc_rel_path("/tmp", tmp_rel, sizeof(tmp_rel)));
+	if (dp) {
+		struct dirent *de;
+		while ((de = readdir(dp)) != NULL && n < cap) {
+			const char *nm = de->d_name;
+			size_t len = strlen(nm);
+			if (len < 9U || strncmp(nm, "dnsmasq", 7U) != 0 ||
+			    strcmp(nm + len - 2U, ".d") != 0)
+				continue;
+			char full[256], full_rel[384];
+			int fn = snprintf(full, sizeof(full), "/tmp/%s", nm);
+			if (fn <= 0 || (size_t)fn >= sizeof(full))
+				continue;
+			struct stat st;
+			if (stat(zc_rel_path(full, full_rel, sizeof(full_rel)), &st) != 0 ||
+			    !S_ISDIR(st.st_mode))
+				continue;
+			bool dup = false;
+			for (size_t i = 0; i < n; i++) {
+				if (strcmp(dirs[i], full) == 0) {
+					dup = true;
+					break;
+				}
+			}
+			if (!dup)
+				snprintf(dirs[n++], 256, "%s", full);
 		}
-		return;
+		closedir(dp);
 	}
 
-	if (!zc_root_prefix()[0] && access("/usr/sbin/dnsmasq", X_OK) == 0) {
-		char *vav[] = { "/usr/sbin/dnsmasq", "-v", NULL };
-		struct zc_buf vb;
-		zc_buf_init(&vb, 512);
-		(void)zc_exec_capture(vav, &vb);
-		bool has_nftset = (vb.data && strstr(vb.data, " nftset") != NULL);
-		zc_buf_free(&vb);
-		if (!has_nftset) {
-			(void)unlink(target);
-			return;
+	/* 2. Also include any explicit confdir from /etc/config/dhcp dnsmasq sections */
+	struct zc_uci_doc ddoc;
+	if (zc_uci_load(DHCP_UCI_PATH, &ddoc) == 0) {
+		for (const struct zc_uci_sec *s = ddoc.secs; s && n < cap; s = s->next) {
+			if (strcmp(s->type, "dnsmasq") != 0)
+				continue;
+			const char *cd = zc_uci_get(s, "confdir", "");
+			if (!cd || cd[0] != '/' || strstr(cd, "..") != NULL)
+				continue;
+			char clean[256];
+			const char *comma = strchr(cd, ',');
+			size_t clen = comma ? (size_t)(comma - cd) : strlen(cd);
+			while (clen > 1U && cd[clen - 1U] == '/')
+				clen--;
+			if (clen == 0U || clen >= sizeof(clean))
+				continue;
+			memcpy(clean, cd, clen);
+			clean[clen] = '\0';
+			bool dup = false;
+			for (size_t i = 0; i < n; i++) {
+				if (strcmp(dirs[i], clean) == 0) {
+					dup = true;
+					break;
+				}
+			}
+			if (!dup)
+				snprintf(dirs[n++], 256, "%s", clean);
 		}
+		zc_uci_free(&ddoc);
 	}
 
-	(void)mkdir(zc_rel_path("/tmp/dnsmasq.d", dir_rel, sizeof(dir_rel)), 0755);
+	if (n == 0 && cap > 0)
+		snprintf(dirs[n++], 256, "/tmp/dnsmasq.d");
+	return n;
+}
+
+static void restart_dnsmasq_if_live(void)
+{
+	if (!zc_root_prefix()[0] && access("/etc/init.d/dnsmasq", X_OK) == 0) {
+		/*
+		 * dnsmasq SIGHUP (init reload) does NOT re-parse --conf-dir
+		 * nftset= rules; a restart is required only when files changed.
+		 */
+		char *av[] = { "/etc/init.d/dnsmasq", "restart", NULL };
+		struct zc_buf dummy;
+		zc_buf_init(&dummy, 128);
+		(void)zc_exec_capture(av, &dummy);
+		zc_buf_free(&dummy);
+	}
+}
+
+static bool write_dnsmasq_set_file(const char *dir, const struct zc_buf *dnsmasq_rules)
+{
+	char abs_p[320], rel[384], dir_rel[384];
+	int pn = snprintf(abs_p, sizeof(abs_p), "%s/%s", dir, DNSMASQ_SET_FILE);
+	if (pn <= 0 || (size_t)pn >= sizeof(abs_p))
+		return false;
+
+	const char *target = zc_rel_path(abs_p, rel, sizeof(rel));
+	(void)mkdir(zc_rel_path(dir, dir_rel, sizeof(dir_rel)), 0755);
 
 	FILE *ef = fopen(target, "rb");
 	if (ef) {
@@ -3506,7 +4106,7 @@ static void sync_dnsmasq_sets(bool enable_dns, const struct zc_buf *dnsmasq_rule
 			    memcmp(old, dnsmasq_rules->data, (size_t)sz) == 0) {
 				free(old);
 				fclose(ef);
-				return;
+				return false;
 			}
 			free(old);
 		}
@@ -3516,24 +4116,68 @@ static void sync_dnsmasq_sets(bool enable_dns, const struct zc_buf *dnsmasq_rule
 	char tmp_p[432];
 	int tn = snprintf(tmp_p, sizeof(tmp_p), "%s.tmp.%d", target, (int)getpid());
 	if (tn <= 0 || (size_t)tn >= sizeof(tmp_p))
-		return;
+		return false;
 	FILE *wf = fopen(tmp_p, "wb");
 	if (!wf)
-		return;
+		return false;
 	size_t nw = dnsmasq_rules->len > 0 ?
 		    fwrite(dnsmasq_rules->data, 1, dnsmasq_rules->len, wf) : 0U;
 	if (fclose(wf) != 0 || nw != dnsmasq_rules->len || rename(tmp_p, target) != 0) {
 		(void)unlink(tmp_p);
+		return false;
+	}
+	return true;
+}
+
+static void sync_dnsmasq_sets(bool enable_dns, const struct zc_buf *dnsmasq_rules)
+{
+	char dirs[8][256];
+	size_t ndirs = collect_dnsmasq_confdirs(dirs, 8);
+	bool changed = false;
+
+	if (!enable_dns || !dnsmasq_rules || dnsmasq_rules->len == 0) {
+		char rel[384], abs_p[320];
+		for (size_t i = 0; i < ndirs; i++) {
+			int pn = snprintf(abs_p, sizeof(abs_p), "%s/%s",
+					  dirs[i], DNSMASQ_SET_FILE);
+			if (pn > 0 && (size_t)pn < sizeof(abs_p) &&
+			    unlink(zc_rel_path(abs_p, rel, sizeof(rel))) == 0)
+				changed = true;
+		}
+		if (unlink(zc_rel_path(DNSMASQ_SET_PATH, rel, sizeof(rel))) == 0)
+			changed = true;
+		if (changed)
+			restart_dnsmasq_if_live();
 		return;
 	}
 
-	if (!zc_root_prefix()[0] && access("/etc/init.d/dnsmasq", X_OK) == 0) {
-		char *av[] = { "/etc/init.d/dnsmasq", "reload", NULL };
-		struct zc_buf dummy;
-		zc_buf_init(&dummy, 128);
-		(void)zc_exec_capture(av, &dummy);
-		zc_buf_free(&dummy);
+	if (!zc_root_prefix()[0] && access("/usr/sbin/dnsmasq", X_OK) == 0) {
+		char *vav[] = { "/usr/sbin/dnsmasq", "-v", NULL };
+		struct zc_buf vb;
+		zc_buf_init(&vb, 512);
+		(void)zc_exec_capture(vav, &vb);
+		bool has_nftset = (vb.data && strstr(vb.data, " nftset") != NULL);
+		zc_buf_free(&vb);
+		if (!has_nftset) {
+			char rel[384], abs_p[320];
+			for (size_t i = 0; i < ndirs; i++) {
+				int pn = snprintf(abs_p, sizeof(abs_p), "%s/%s",
+						  dirs[i], DNSMASQ_SET_FILE);
+				if (pn > 0 && (size_t)pn < sizeof(abs_p))
+					(void)unlink(zc_rel_path(abs_p, rel, sizeof(rel)));
+			}
+			(void)unlink(zc_rel_path(DNSMASQ_SET_PATH, rel, sizeof(rel)));
+			return;
+		}
 	}
+
+	for (size_t i = 0; i < ndirs; i++) {
+		if (write_dnsmasq_set_file(dirs[i], dnsmasq_rules))
+			changed = true;
+	}
+
+	if (changed)
+		restart_dnsmasq_if_live();
 }
 
 static int cmd_oaf_reload(void)
@@ -3542,42 +4186,53 @@ static int cmd_oaf_reload(void)
 	bool sq_enabled = false, is_smart = false;
 	bool en_builtin = false, en_custom = false, en_dns = false;
 
-	if (zc_uci_load(SQM_UCI_PATH, &doc) == 0) {
-		const struct zc_uci_sec *wan = zc_uci_find_named(&doc, "wan", "wan");
-		if (wan) {
-			sq_enabled = zc_uci_get_bool(wan, "enabled", false);
-			is_smart = sq_enabled &&
-				   strcasecmp(zc_uci_get(wan, "profile", "smart"),
-					      "balanced") != 0;
-			if (is_smart) {
-				en_builtin = zc_uci_get_bool(wan, "enable_oaf_sigs", true);
-				en_custom = zc_uci_get_bool(wan, "enable_custom_oaf", true);
-				en_dns = zc_uci_get_bool(wan, "enable_dns_sets", true);
-			}
-		}
-		zc_uci_free(&doc);
+	int uci_rc = zc_uci_load(SQM_UCI_PATH, &doc);
+	if (uci_rc < 0) {
+		fprintf(stderr, "sqm-npu-ctl: failed to load %s: %s\n",
+			SQM_UCI_PATH, strerror(-uci_rc));
+		return 1;
 	}
+	const struct zc_uci_sec *wan = zc_uci_find_named(&doc, "wan", "wan");
+	if (wan) {
+		sq_enabled = zc_uci_get_bool(wan, "enabled", false);
+		is_smart = sq_enabled &&
+			   strcasecmp(zc_uci_get(wan, "profile", "smart"),
+				      "balanced") != 0;
+		if (is_smart) {
+			en_builtin = zc_uci_get_bool(wan, "enable_oaf_sigs", true);
+			en_custom = zc_uci_get_bool(wan, "enable_custom_oaf", true);
+			en_dns = zc_uci_get_bool(wan, "enable_dns_sets", true);
+		}
+	}
+	zc_uci_free(&doc);
+
+	char stamp_rel[384];
+	(void)unlink(zc_rel_path(SQM_APPLY_STAMP_PATH, stamp_rel, sizeof(stamp_rel)));
 
 	if (!sq_enabled || !is_smart) {
-		/* Still refresh catalog tmpfs metadata while keeping active kernel DPI/dnsmasq sets clean */
-		struct zc_buf dummy_cmd;
-		zc_buf_init(&dummy_cmd, 128);
-		(void)zc_oaf_build_sqm_cmds(NULL, false, NULL, true, &dummy_cmd, NULL, NULL);
-		zc_buf_free(&dummy_cmd);
+		/* Keep active kernel DPI/dnsmasq sets clean when SQM/smart mode is disabled */
 		(void)zc_npu_sqm_cmd("domain clear\nsig clear\n", 23U);
 		sync_dnsmasq_sets(false, NULL);
 		return 0;
 	}
 
 	struct zc_buf cmds, dns;
+	struct zc_oaf_catalog oaf_cat;
+	memset(&oaf_cat, 0, sizeof(oaf_cat));
 	zc_buf_init(&cmds, 4096);
 	zc_buf_init(&dns, 2048);
 	int rc = zc_oaf_build_sqm_cmds(NULL, en_builtin, NULL, en_custom,
-				       &cmds, &dns, NULL);
-	if (rc == 0 && cmds.len > 0)
+				       &cmds, &dns, NULL, &oaf_cat);
+	if (rc == 0 && cmds.len > 0) {
 		rc = zc_npu_sqm_cmd(cmds.data, cmds.len);
-	if (rc == 0)
+		if (rc < 0)
+			(void)zc_npu_sqm_cmd("oaf abort\n", 10U);
+	}
+	if (rc == 0) {
+		zc_oaf_catalog_save_tmpfs(&oaf_cat);
 		sync_dnsmasq_sets(en_dns, &dns);
+	}
+	zc_oaf_catalog_free(&oaf_cat);
 
 	if (cmds.data)
 		zc_secure_zero(cmds.data, cmds.len);
@@ -3586,20 +4241,23 @@ static int cmd_oaf_reload(void)
 	return rc == 0 ? 0 : 1;
 }
 
-static void append_nft_port_match(struct zc_buf *nb, const char *dir_kw,
-				  const char *expr)
+static bool append_nft_port_match(struct zc_buf *nb, const char *proto,
+				  const char *dir_kw, const char *expr)
 {
 	char norm[160];
 	bool neg = false, multi = false;
 
-	if (!expr || !*expr)
-		return;
+	if (!proto || !*proto || !expr || !*expr)
+		return false;
 	if (!zc_format_port_spec(expr, norm, sizeof(norm), &neg, &multi))
-		return;
+		return false;
 	if (multi)
-		zc_buf_printf(nb, " %s %s{ %s }", dir_kw, neg ? "!= " : "", norm);
+		zc_buf_printf(nb, " %s %s %s{ %s }", proto, dir_kw,
+			      neg ? "!= " : "", norm);
 	else
-		zc_buf_printf(nb, " %s %s%s", dir_kw, neg ? "!= " : "", norm);
+		zc_buf_printf(nb, " %s %s %s%s", proto, dir_kw,
+			      neg ? "!= " : "", norm);
+	return true;
 }
 
 static void append_nft_addr_match(struct zc_buf *nb, bool is_v6,
@@ -3683,6 +4341,8 @@ static void build_nft_table(const struct zc_uci_doc *doc,
 		    "\tset zte_block_ip6 { type ipv6_addr; }\n");
 	if (is_smart) {
 		zc_buf_puts(nb, "\tset zte_mac_vip { type ether_addr; }\n");
+		for (unsigned int q = 0U; q < 8U; q++)
+			zc_buf_printf(nb, "\tset zte_mac_q%u { type ether_addr; }\n", q);
 		for (size_t i = 0; i < sizeof(stems) / sizeof(stems[0]); i++) {
 			zc_buf_printf(nb,
 				      "\tset %s4 { type ipv4_addr; flags interval,timeout; timeout 2h; }\n"
@@ -3715,6 +4375,12 @@ static void build_nft_table(const struct zc_uci_doc *doc,
 	zc_buf_puts(nb, "\tchain classify {\n"
 			"\t\ttype filter hook forward priority mangle - 5; policy accept;\n"
 			"\t\tether saddr @zte_mac_vip counter ct mark set 0x535138d9 comment \"SQM_RULE:MAC_VIP_Priority\"\n");
+	for (unsigned int q = 0U; q < 8U; q++) {
+		uint32_t qmark = 0x535100d0U | ((q == 6U) ? 0x0400U : 0U) | q;
+		zc_buf_printf(nb,
+			      "\t\tether saddr @zte_mac_q%u counter ct mark set 0x%08x comment \"SQM_RULE:MAC_Queue_Q%u\"\n",
+			      q, (unsigned int)qmark, q);
+	}
 
 	if (zc_uci_get_bool(wan_sec, "preset_wifi_calling", true)) {
 		zc_buf_puts(nb,
@@ -3808,9 +4474,10 @@ static void build_nft_table(const struct zc_uci_doc *doc,
 				if (*norm_dscp)
 					zc_buf_printf(nb, " %s dscp %s", is_v6 ? "ip6" : "ip", norm_dscp);
 				if (protos[pi]) {
-					zc_buf_printf(nb, " %s", protos[pi]);
-					append_nft_port_match(nb, "sport", sp);
-					append_nft_port_match(nb, "dport", dp);
+					bool has_sp = append_nft_port_match(nb, protos[pi], "sport", sp);
+					bool has_dp = append_nft_port_match(nb, protos[pi], "dport", dp);
+					if (!has_sp && !has_dp)
+						zc_buf_printf(nb, " meta l4proto %s", protos[pi]);
 				}
 				zc_buf_printf(nb,
 					      " counter ct mark set 0x%08x comment \"SQM_RULE:%s\"\n",
@@ -3959,11 +4626,117 @@ static void reapply_saved_host_limits(const struct zc_uci_doc *doc)
 	}
 }
 
+static uint32_t file_crc32_and_len(const char *abs_path, uint64_t *len_out)
+{
+	char rel[384];
+	FILE *fp = fopen(zc_rel_path(abs_path, rel, sizeof(rel)), "rb");
+	uint32_t h = 0x811c9dc5U;
+	uint64_t total = 0ULL;
+	uint8_t buf[2048];
+
+	if (!fp) {
+		if (len_out)
+			*len_out = 0ULL;
+		return 0U;
+	}
+	for (;;) {
+		size_t nr = fread(buf, 1, sizeof(buf), fp);
+		if (nr == 0U)
+			break;
+		uint32_t chunk_crc = zc_crc32_ieee(buf, nr);
+		h = (h ^ chunk_crc) * 16777619U;
+		total += (uint64_t)nr;
+	}
+	fclose(fp);
+	if (len_out)
+		*len_out = total;
+	return h;
+}
+
+static void compute_apply_fingerprint(char *out, size_t out_sz)
+{
+	uint64_t uci_len = 0ULL, oaf_len = 0ULL;
+	uint32_t uci_crc = file_crc32_and_len(SQM_UCI_PATH, &uci_len);
+	uint32_t oaf_crc = file_crc32_and_len(ZTE_CUSTOM_OAF_DEFAULT_PATH, &oaf_len);
+	int tz_min = local_tz_offset_minutes(NULL);
+	struct zte_npu_wan_ports_req wreq;
+	memset(&wreq, 0, sizeof(wreq));
+	zc_collect_wan_phys_ports(&wreq);
+	uint32_t wan_crc = zc_crc32_ieee((const uint8_t *)&wreq, sizeof(wreq));
+
+	snprintf(out, out_sz, "%08x:%llu:%08x:%llu:%d:%08x",
+		 (unsigned int)uci_crc, (unsigned long long)uci_len,
+		 (unsigned int)oaf_crc, (unsigned long long)oaf_len,
+		 tz_min, (unsigned int)wan_crc);
+}
+
+static void write_apply_stamp(const char *fp_str)
+{
+	char rel[384], dir_rel[384], tmp[432];
+	const char *path = zc_rel_path(SQM_APPLY_STAMP_PATH, rel, sizeof(rel));
+	uint64_t now_ns = zc_mono_ns();
+
+	(void)mkdir(zc_rel_path("/var/run", dir_rel, sizeof(dir_rel)), 0755);
+	int tn = snprintf(tmp, sizeof(tmp), "%s.tmp.%d", path, (int)getpid());
+	if (tn <= 0 || (size_t)tn >= sizeof(tmp))
+		return;
+	FILE *wf = fopen(tmp, "wb");
+	if (!wf)
+		return;
+	fprintf(wf, "%llu %s\n", (unsigned long long)now_ns, fp_str);
+	if (fclose(wf) == 0)
+		(void)rename(tmp, path);
+	else
+		(void)unlink(tmp);
+}
+
+static bool check_apply_stamp_dedup(const char *fp_str)
+{
+	char rel[384], line[256];
+	FILE *rf = fopen(zc_rel_path(SQM_APPLY_STAMP_PATH, rel, sizeof(rel)), "rb");
+	if (!rf)
+		return false;
+	bool matched = false;
+	if (fgets(line, sizeof(line), rf)) {
+		char *sp = strchr(line, ' ');
+		if (sp) {
+			*sp = '\0';
+			char *fp = sp + 1;
+			size_t fl = strlen(fp);
+			while (fl > 0 && (fp[fl - 1] == '\n' || fp[fl - 1] == '\r'))
+				fp[--fl] = '\0';
+			char *end = NULL;
+			unsigned long long stamp_ns = strtoull(line, &end, 10);
+			uint64_t now_ns = zc_mono_ns();
+			if (end && *end == '\0' && now_ns >= (uint64_t)stamp_ns &&
+			    (now_ns - (uint64_t)stamp_ns) < 3500000000ULL &&
+			    strcmp(fp, fp_str) == 0) {
+				matched = true;
+			}
+		}
+	}
+	fclose(rf);
+	return matched;
+}
+
+static void notify_procd_sqm_reload(void)
+{
+	if (!zc_root_prefix()[0] && access("/etc/init.d/sqm-npu", X_OK) == 0) {
+		char *av[] = { "/etc/init.d/sqm-npu", "reload", NULL };
+		struct zc_buf dummy;
+		zc_buf_init(&dummy, 64);
+		setenv("SQM_NPU_SKIP_APPLY", "1", 1);
+		(void)zc_exec_capture(av, &dummy);
+		unsetenv("SQM_NPU_SKIP_APPLY");
+		zc_buf_free(&dummy);
+	}
+}
+
 static int cmd_stop_policy(void)
 {
-	char rel_args[384], rel_st[384], rel_gf[384], rel_gs[384], rel_hf[384];
+	char rel_args[384], rel_st[384], rel_gf[384], rel_gs[384], rel_hf[384], rel_sp[384];
 
-	/* Hold .zbh.lock across final flush + flag unlink to eliminate stop race */
+	/* Hold hist lock across final flush + flag unlink to eliminate stop race */
 	int hlock = sqm_hist_lock_acquire();
 	(void)cmd_hist_flush(true, false);
 	(void)unlink(zc_rel_path(SQM_HIST_FLAG_PATH, rel_hf, sizeof(rel_hf)));
@@ -3973,6 +4746,7 @@ static int cmd_stop_policy(void)
 	(void)unlink(zc_rel_path(AUTORATE_STATE_PATH, rel_st, sizeof(rel_st)));
 	(void)unlink(zc_rel_path(MAC_GUARD_FLAG_PATH, rel_gf, sizeof(rel_gf)));
 	(void)unlink(zc_rel_path(MAC_GUARD_STATE_PATH, rel_gs, sizeof(rel_gs)));
+	(void)unlink(zc_rel_path(SQM_APPLY_STAMP_PATH, rel_sp, sizeof(rel_sp)));
 	sync_dnsmasq_sets(false, NULL);
 
 	if (zc_root_prefix()[0] || access("/usr/sbin/nft", X_OK) == 0) {
@@ -3981,7 +4755,11 @@ static int cmd_stop_policy(void)
 		(void)zc_exec_pipe_stdin(nav, del_nft, strlen(del_nft));
 	}
 
-	(void)zc_npu_sqm_cmd("mac-policy clear\nflow-cap clear\nenable 0\n", 41U);
+	{
+		static const char stop_cmd[] =
+			"mac-policy clear\nflow-cap clear\ndomain clear\nsig clear\nenable 0\n";
+		(void)zc_npu_sqm_cmd(stop_cmd, sizeof(stop_cmd) - 1U);
+	}
 
 	struct zte_npu_qos_status *qst = calloc(1, sizeof(*qst));
 	if (qst) {
@@ -4015,13 +4793,25 @@ static int cmd_stop_policy(void)
 		.flags_val = 0U,
 	};
 	(void)zc_npu_ctl_call(ZTE_NPU_CTL_IOC_QOS_OP, &fl, true);
+
+	struct zc_uci_doc doc;
+	bool have_doc = (zc_uci_load(SQM_UCI_PATH, &doc) == 0);
+	(void)reconcile_orphan_mac_policers(have_doc ? &doc : NULL, NULL, 0);
+	if (have_doc)
+		zc_uci_free(&doc);
 	return 0;
 }
 
-static int cmd_apply_policy(bool notify_procd)
+static int cmd_apply_policy(bool write_stamp, bool allow_dedup)
 {
 	struct zc_uci_doc doc;
 	int err = 0;
+	char fp_str[128] = "";
+
+	if (write_stamp || allow_dedup)
+		compute_apply_fingerprint(fp_str, sizeof(fp_str));
+	if (allow_dedup && fp_str[0] && check_apply_stamp_dedup(fp_str))
+		return 0;
 
 	if (zc_uci_load(SQM_UCI_PATH, &doc) < 0)
 		return cmd_stop_policy();
@@ -4029,19 +4819,10 @@ static int cmd_apply_policy(bool notify_procd)
 	const struct zc_uci_sec *wan = zc_uci_find_named(&doc, "wan", "wan");
 	if (!wan || !zc_uci_get_bool(wan, "enabled", false)) {
 		(void)cmd_stop_policy();
-		reconcile_orphan_mac_policers(&doc, NULL, 0);
 		reapply_saved_host_limits(&doc);
 		zc_uci_free(&doc);
-		if (notify_procd && !zc_root_prefix()[0] &&
-		    access("/etc/init.d/sqm-npu", X_OK) == 0) {
-			char *av[] = { "/etc/init.d/sqm-npu", "reload", NULL };
-			struct zc_buf dummy;
-			zc_buf_init(&dummy, 64);
-			setenv("SQM_NPU_SKIP_APPLY", "1", 1);
-			(void)zc_exec_capture(av, &dummy);
-			unsetenv("SQM_NPU_SKIP_APPLY");
-			zc_buf_free(&dummy);
-		}
+		if (write_stamp && fp_str[0])
+			write_apply_stamp(fp_str);
 		return 0;
 	}
 
@@ -4084,16 +4865,6 @@ static int cmd_apply_policy(bool notify_procd)
 	(void)parse_weights_str(zc_uci_get(wan, "wan_weights", NULL), weights);
 
 	int rc = 0;
-	bool was_sqm_enabled = false;
-	{
-		struct zte_npu_qos_status *qst = calloc(1, sizeof(*qst));
-		if (qst) {
-			qst->version = ZTE_NPU_CTL_VERSION;
-			if (zc_npu_ctl_call(ZTE_NPU_CTL_IOC_GET_QOS_STATUS, qst, false) == 0)
-				was_sqm_enabled = (qst->flags & ZTE_NPU_QOS_F_SQM_ENABLED) != 0U;
-			free(qst);
-		}
-	}
 
 	/* 1. Stage/configure WAN upload shaper, Q0 safety cap, and Q0..Q7 scheduler BEFORE enabling SQM */
 	if (wan_phys[0]) {
@@ -4285,9 +5056,11 @@ static int cmd_apply_policy(bool notify_procd)
 			zc_buf_puts(&kcmd, "flow-cap clear-l7\n");
 
 		struct zc_buf oaf_cmd;
+		struct zc_oaf_catalog oaf_cat;
+		memset(&oaf_cat, 0, sizeof(oaf_cat));
 		zc_buf_init(&oaf_cmd, 4096);
 		oaf_rc = zc_oaf_build_sqm_cmds(NULL, en_oaf, NULL, en_cust,
-					       &oaf_cmd, &dns_buf, NULL);
+					       &oaf_cmd, &dns_buf, NULL, &oaf_cat);
 		if (oaf_rc < 0) {
 			fprintf(stderr,
 				"sqm-npu-ctl: OAF rule build failed (%s), preserving active kernel DPI rules\n",
@@ -4306,11 +5079,15 @@ static int cmd_apply_policy(bool notify_procd)
 		} else if (err == 0) {
 			rc = zc_npu_sqm_cmd(kcmd.data, kcmd.len);
 			if (rc < 0) {
+				(void)zc_npu_sqm_cmd("oaf abort\n", 10U);
 				fprintf(stderr, "sqm-npu-ctl: kernel sqm config failed: %s\n",
 					strerror(-rc));
 				err = 1;
+			} else if (oaf_rc == 0) {
+				zc_oaf_catalog_save_tmpfs(&oaf_cat);
 			}
 		}
+		zc_oaf_catalog_free(&oaf_cat);
 	}
 	if (kcmd.data)
 		zc_secure_zero(kcmd.data, kcmd.len);
@@ -4359,33 +5136,8 @@ static int cmd_apply_policy(bool notify_procd)
 		if (err == 0) {
 			struct zc_buf sig_buf;
 			zc_buf_init(&sig_buf, 512);
-			zc_buf_printf(&sig_buf, "tz=%d;nh=%016llx_%016llx;",
-				      tz_min,
-				      (unsigned long long)nh_sum,
-				      (unsigned long long)nh_xor);
-			for (size_t i = 0; i < neff; i++) {
-				char ms[20];
-				format_mac_str(eff[i].mac, ms);
-				zc_buf_printf(&sig_buf, "%s:%u:%u:%u:%u:%u;",
-					      ms, (unsigned int)eff[i].act,
-					      eff[i].up_k, eff[i].dn_k,
-					      eff[i].no_quic ? 1U : 0U,
-					      eff[i].no_doh ? 1U : 0U);
-			}
-			for (size_t i = 0; i < npol; i++) {
-				char ms[20];
-				format_mac_str(pols[i].mac, ms);
-				zc_buf_printf(&sig_buf, "r%zu=%s:%u:%x:%u:%u:%x:%u:%u:%u:%u:%x;",
-					      i, ms, (unsigned int)pols[i].action,
-					      (unsigned int)pols[i].days_mask,
-					      (unsigned int)pols[i].start_min,
-					      (unsigned int)pols[i].end_min,
-					      (unsigned int)pols[i].cat_mask,
-					      (unsigned int)pols[i].app_ids[0],
-					      pols[i].quota_min, pols[i].quota_mb,
-					      (unsigned int)pols[i].target_q,
-					      (unsigned int)pols[i].flags);
-			}
+			build_mac_guard_sig(&sig_buf, true, is_smart, tz_min,
+					    nh_sum, nh_xor, eff, neff, pols, npol);
 			save_mac_guard_sig_file(&sig_buf);
 			zc_buf_free(&sig_buf);
 		}
@@ -4420,10 +5172,8 @@ static int cmd_apply_policy(bool notify_procd)
 			if (rc < 0) {
 				fprintf(stderr, "sqm-npu-ctl: enable nf_sqm failed: %s\n", strerror(-rc));
 				err = 1;
-				if (!was_sqm_enabled) {
-					fl.flags_val = 0U;
-					(void)zc_npu_ctl_call(ZTE_NPU_CTL_IOC_QOS_OP, &fl, true);
-				}
+				fl.flags_val = 0U;
+				(void)zc_npu_ctl_call(ZTE_NPU_CTL_IOC_QOS_OP, &fl, true);
 			}
 		}
 	}
@@ -4434,12 +5184,13 @@ static int cmd_apply_policy(bool notify_procd)
 		if (is_smart || npol > 0U)
 			(void)sync_mac_policy_collect_and_apply_policers(&doc, eff, neff);
 		else
-			reconcile_orphan_mac_policers(&doc, NULL, 0);
+			(void)reconcile_orphan_mac_policers(&doc, NULL, 0);
 	}
 
-	if (err != 0 && !was_sqm_enabled) {
-		/* Abort cleanly into pass-through if initial apply failed midway */
+	if (err != 0) {
+		/* Roll back cleanly into pass-through whenever apply fails midway */
 		(void)cmd_stop_policy();
+		reapply_saved_host_limits(&doc);
 		zc_buf_free(&dns_buf);
 		zc_uci_free(&doc);
 		return err;
@@ -4489,7 +5240,7 @@ static int cmd_apply_policy(bool notify_procd)
 			strncat(lan_csv, lan_ports[i], sizeof(lan_csv) - strlen(lan_csv) - 1U);
 		}
 		const char *raw_refl = zc_uci_get(wan, "autorate_reflectors",
-						  "1.1.1.1 223.5.5.5 119.29.29.29");
+						  "223.5.5.5 119.29.29.29 114.114.114.114");
 		char refl_work[256], refl_clean[256] = "";
 		snprintf(refl_work, sizeof(refl_work), "%s", raw_refl ? raw_refl : "");
 		char *rsave = NULL;
@@ -4511,18 +5262,18 @@ static int cmd_apply_policy(bool notify_procd)
 		}
 		if (rcnt == 0U)
 			snprintf(refl_clean, sizeof(refl_clean),
-				 "1.1.1.1 223.5.5.5 119.29.29.29");
+				 "223.5.5.5 119.29.29.29 114.114.114.114");
 
 		uint32_t min_pct = zc_uci_get_u32(wan, "autorate_min_pct", 35U);
-		uint32_t max_pct = zc_uci_get_u32(wan, "autorate_max_pct", 100U);
+		uint32_t max_pct = zc_uci_get_u32(wan, "autorate_max_pct", 105U);
 		if (min_pct < 10U)
 			min_pct = 10U;
 		if (min_pct > 100U)
 			min_pct = 100U;
 		if (max_pct < 10U)
 			max_pct = 10U;
-		if (max_pct > 100U)
-			max_pct = 100U;
+		if (max_pct > 120U)
+			max_pct = 120U;
 		if (min_pct > max_pct)
 			min_pct = max_pct;
 
@@ -4552,16 +5303,8 @@ static int cmd_apply_policy(bool notify_procd)
 
 	zc_uci_free(&doc);
 
-	if (notify_procd && !zc_root_prefix()[0] &&
-	    access("/etc/init.d/sqm-npu", X_OK) == 0) {
-		char *av[] = { "/etc/init.d/sqm-npu", "reload", NULL };
-		struct zc_buf dummy;
-		zc_buf_init(&dummy, 64);
-		setenv("SQM_NPU_SKIP_APPLY", "1", 1);
-		(void)zc_exec_capture(av, &dummy);
-		unsetenv("SQM_NPU_SKIP_APPLY");
-		zc_buf_free(&dummy);
-	}
+	if (err == 0 && write_stamp && fp_str[0])
+		write_apply_stamp(fp_str);
 	return err;
 }
 
@@ -4569,6 +5312,8 @@ static int cmd_set_weights(int argc, char **argv)
 {
 	uint32_t w[8];
 	bool strict = false;
+	bool has_strict = (argc == 11);
+	bool have_uci_strict = false;
 
 	if (argc < 10 || argc > 11) {
 		fprintf(stderr, "Usage: sqm-npu-ctl set-weights W0..W7 [0|1]\n");
@@ -4580,13 +5325,23 @@ static int cmd_set_weights(int argc, char **argv)
 			return 2;
 		}
 	}
-	if (argc == 11) {
+	if (has_strict) {
 		uint32_t sv = 0U;
 		if (!zc_parse_u32_strict(argv[10], 0U, 1U, &sv)) {
 			fprintf(stderr, "sqm-npu-ctl: invalid strict flag '%s'\n", argv[10]);
 			return 2;
 		}
 		strict = (sv != 0U);
+	} else {
+		struct zc_uci_doc doc;
+		if (zc_uci_load(SQM_UCI_PATH, &doc) == 0) {
+			const struct zc_uci_sec *wan = zc_uci_find_named(&doc, "sqm", "wan");
+			if (wan && zc_uci_get(wan, "strict_q0", NULL) != NULL) {
+				strict = zc_uci_get_bool(wan, "strict_q0", false);
+				have_uci_strict = true;
+			}
+			zc_uci_free(&doc);
+		}
 	}
 
 	if (!zc_root_prefix()[0] && access("/sbin/uci", X_OK) == 0) {
@@ -4594,13 +5349,20 @@ static int cmd_set_weights(int argc, char **argv)
 		int nw = snprintf(w_cmd, sizeof(w_cmd),
 				  "set sqm-npu.wan.wan_weights='%u %u %u %u %u %u %u %u'",
 				  w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
-		int ns = snprintf(s_cmd, sizeof(s_cmd),
-				  "set sqm-npu.wan.strict_q0='%u'", strict ? 1U : 0U);
-		if (nw < 0 || (size_t)nw >= sizeof(w_cmd) ||
-		    ns < 0 || (size_t)ns >= sizeof(s_cmd))
+		if (nw < 0 || (size_t)nw >= sizeof(w_cmd))
 			return 1;
-		const char *cmds[] = { w_cmd, s_cmd, "commit sqm-npu" };
-		(void)zc_uci_run_batch(cmds, 3);
+		if (has_strict) {
+			int ns = snprintf(s_cmd, sizeof(s_cmd),
+					  "set sqm-npu.wan.strict_q0='%u'",
+					  strict ? 1U : 0U);
+			if (ns < 0 || (size_t)ns >= sizeof(s_cmd))
+				return 1;
+			const char *cmds[] = { w_cmd, s_cmd, "commit sqm-npu" };
+			(void)zc_uci_run_batch(cmds, 3);
+		} else {
+			const char *cmds[] = { w_cmd, "commit sqm-npu" };
+			(void)zc_uci_run_batch(cmds, 2);
+		}
 	}
 
 	struct zte_npu_qos_status *qst = calloc(1, sizeof(*qst));
@@ -4616,7 +5378,10 @@ static int cmd_set_weights(int argc, char **argv)
 			int ni = snprintf(op.ifname, sizeof(op.ifname), "%s", qst->scheds[i].ifname);
 			if (ni <= 0 || (size_t)ni >= sizeof(op.ifname))
 				continue;
-			op.strict_queue = strict ? 0U : 8U;
+			if (has_strict || have_uci_strict)
+				op.strict_queue = strict ? 0U : 8U;
+			else
+				op.strict_queue = qst->scheds[i].strict_queue;
 			memcpy(op.weights, w, sizeof(w));
 			(void)zc_npu_ctl_call(ZTE_NPU_CTL_IOC_QOS_OP, &op, true);
 		}
@@ -4633,7 +5398,39 @@ static int cmd_flow_limit(int argc, char **argv)
 	if (argc < 3)
 		return 2;
 	if (!strcmp(argv[2], "clear")) {
-		n = snprintf(cmd, sizeof(cmd), "flow-cap clear\n");
+		struct zte_npu_sqm_snap_req *snap = calloc(1, sizeof(*snap));
+		struct zte_npu_sqm_flow_cap_entry *fcaps = calloc(256U, sizeof(*fcaps));
+		if (!snap || !fcaps) {
+			free(snap);
+			free(fcaps);
+			return 1;
+		}
+		snap->version = ZTE_NPU_CTL_VERSION;
+		snap->max_flow_caps = 256U;
+		snap->flow_caps_ptr = (uint64_t)(uintptr_t)fcaps;
+		int src = zc_npu_ctl_call(ZTE_NPU_CTL_IOC_SQM_SNAP, snap, false);
+		if (src < 0) {
+			free(snap);
+			free(fcaps);
+			return 1;
+		}
+		struct zc_buf delb;
+		zc_buf_init(&delb, 256);
+		uint32_t cnt = snap->out_flow_caps <= 256U ? snap->out_flow_caps : 256U;
+		for (uint32_t i = 0; i < cnt; i++) {
+			/* Preserve L7 app_limit / cat buckets; clear only pure L4 flow/group caps */
+			if (fcaps[i].cat_id == 0U && fcaps[i].app_id == 0U && fcaps[i].id > 0U)
+				zc_buf_printf(&delb, "flow-cap del %u\n", (unsigned int)fcaps[i].id);
+		}
+		int rc = 0;
+		if (delb.oom)
+			rc = -ENOMEM;
+		else if (delb.len > 0U)
+			rc = zc_npu_sqm_cmd(delb.data, delb.len);
+		zc_buf_free(&delb);
+		free(snap);
+		free(fcaps);
+		return rc == 0 ? 0 : 1;
 	} else if (!strcmp(argv[2], "del") && argc >= 4) {
 		uint32_t id = 0U;
 		if (!zc_parse_u32_strict(argv[3], 1U, ZTE_NPU_SQM_MAX_FCAP_BATCH, &id)) {
@@ -4742,34 +5539,16 @@ static int cmd_host_limit(int argc, char **argv)
 		return 2;
 
 	if (!strcmp(argv[2], "clear")) {
-		struct zte_npu_clients_resp *resp = calloc(1, sizeof(*resp));
-		if (!resp)
-			return 1;
 		char del_bufs[96][64];
 		const char *batch_cmds[98];
 		size_t nbatch = 0;
-
-		resp->version = ZTE_NPU_CTL_VERSION;
-		if (zc_npu_ctl_call(ZTE_NPU_CTL_IOC_GET_CLIENTS, resp, false) == 0) {
-			for (uint32_t i = 0; i < resp->count && i < ZTE_NPU_CTL_MAX_CLIENTS; i++) {
-				struct zte_npu_client_req req;
-				memset(&req, 0, sizeof(req));
-				memcpy(req.mac, resp->entries[i].mac, 6);
-				(void)zc_npu_ctl_call(ZTE_NPU_CTL_IOC_SET_CLIENT, &req, true);
-				if (nbatch < 96U) {
-					int nd = snprintf(del_bufs[nbatch], sizeof(del_bufs[0]),
-							  "delete sqm-npu.hl_%02x%02x%02x%02x%02x%02x",
-							  req.mac[0], req.mac[1], req.mac[2],
-							  req.mac[3], req.mac[4], req.mac[5]);
-					if (nd > 0 && (size_t)nd < sizeof(del_bufs[0])) {
-						batch_cmds[nbatch] = del_bufs[nbatch];
-						nbatch++;
-					}
-				}
-			}
-		}
 		struct zc_uci_doc doc;
-		if (zc_uci_load(SQM_UCI_PATH, &doc) == 0) {
+		bool have_doc = (zc_uci_load(SQM_UCI_PATH, &doc) == 0);
+		struct eff_mac_pol eff[ZTE_NPU_SQM_MAX_MPOL_BATCH];
+		size_t neff = 0U;
+		bool wan_en = false;
+
+		if (have_doc) {
 			for (const struct zc_uci_sec *s = doc.secs; s && nbatch < 96U; s = s->next) {
 				if (strcmp(s->type, "host_limit") != 0 || !s->name || !*s->name)
 					continue;
@@ -4782,14 +5561,28 @@ static int cmd_host_limit(int argc, char **argv)
 					nbatch++;
 				}
 			}
+			const struct zc_uci_sec *wan = zc_uci_find_named(&doc, "wan", "wan");
+			wan_en = wan && zc_uci_get_bool(wan, "enabled", false);
+			if (wan_en) {
+				struct tm lt;
+				(void)local_tz_offset_minutes(&lt);
+				struct parsed_mac_pol pols[ZTE_NPU_SQM_MAX_MPOL_BATCH];
+				size_t npol = collect_uci_mac_policies(&doc, lt.tm_wday,
+								       lt.tm_hour * 60 + lt.tm_min,
+								       pols, ZTE_NPU_SQM_MAX_MPOL_BATCH);
+				neff = dedup_effective_mac_policies(pols, npol, eff, NULL);
+			}
 			zc_uci_free(&doc);
 		}
-		if (nbatch > 0U) {
+		if (nbatch > 0U && !zc_root_prefix()[0] && access("/sbin/uci", X_OK) == 0) {
 			batch_cmds[nbatch++] = "commit sqm-npu";
 			(void)zc_uci_run_batch(batch_cmds, nbatch);
 		}
-		free(resp);
-		return 0;
+		/*
+		 * Pass doc=NULL so host_limit entries are treated as cleared while
+		 * preserving active mac_policy (low) policers and /etc/config/client_limits.
+		 */
+		return sync_mac_policy_collect_and_apply_policers(NULL, eff, wan_en ? neff : 0U) == 0 ? 0 : 1;
 	}
 
 	if (!strcmp(argv[2], "del") && argc >= 4) {
@@ -4799,11 +5592,47 @@ static int cmd_host_limit(int argc, char **argv)
 			fprintf(stderr, "sqm-npu-ctl: cannot resolve MAC for '%s'\n", argv[3]);
 			return 1;
 		}
+		uci_persist_host_limit(mac, ip_s, 0, 0);
+
+		/* Restore active mac_policy (low) or /etc/config/client_limits fallback for this MAC */
+		uint64_t want_up = 0ULL, want_dn = 0ULL;
+		uint32_t want_burst = 0U;
+		struct zc_uci_doc doc;
+		if (zc_uci_load(SQM_UCI_PATH, &doc) == 0) {
+			const struct zc_uci_sec *wan = zc_uci_find_named(&doc, "wan", "wan");
+			if (wan && zc_uci_get_bool(wan, "enabled", false)) {
+				struct tm lt;
+				(void)local_tz_offset_minutes(&lt);
+				struct parsed_mac_pol pols[ZTE_NPU_SQM_MAX_MPOL_BATCH];
+				struct eff_mac_pol eff[ZTE_NPU_SQM_MAX_MPOL_BATCH];
+				size_t npol = collect_uci_mac_policies(&doc, lt.tm_wday,
+								       lt.tm_hour * 60 + lt.tm_min,
+								       pols, ZTE_NPU_SQM_MAX_MPOL_BATCH);
+				size_t neff = dedup_effective_mac_policies(pols, npol, eff, NULL);
+				for (size_t i = 0; i < neff; i++) {
+					if (memcmp(eff[i].mac, mac, 6) == 0 && eff[i].act == 2U) {
+						want_up = (uint64_t)eff[i].up_k * 125ULL;
+						want_dn = (uint64_t)eff[i].dn_k * 125ULL;
+						break;
+					}
+				}
+			}
+			zc_uci_free(&doc);
+		}
+		if (want_up == 0ULL && want_dn == 0ULL) {
+			struct zc_uci_doc cl_doc;
+			if (zc_uci_load("/etc/config/client_limits", &cl_doc) == 0) {
+				find_client_limit_entry(&cl_doc, mac, &want_up, &want_dn, &want_burst);
+				zc_uci_free(&cl_doc);
+			}
+		}
 		struct zte_npu_client_req req;
 		memset(&req, 0, sizeof(req));
 		memcpy(req.mac, mac, 6);
+		req.upload_bps = want_up;
+		req.download_bps = want_dn;
+		req.burst_bytes = (want_up > 0ULL || want_dn > 0ULL) ? want_burst : 0U;
 		int rc = zc_npu_ctl_call(ZTE_NPU_CTL_IOC_SET_CLIENT, &req, true);
-		uci_persist_host_limit(mac, ip_s, 0, 0);
 		return (rc == 0 || rc == -ENOENT) ? 0 : 1;
 	}
 
@@ -4975,8 +5804,9 @@ static int cmd_app_limit(int argc, char **argv)
 			(void)zc_npu_ctl_call(ZTE_NPU_CTL_IOC_SQM_SNAP, snap, false);
 		}
 		zc_buf_init(&jb, 2048);
-		append_app_limits_json(&jb, &app_cat, NULL, fcaps,
-				       snap ? snap->out_flow_caps : 0U);
+		uint32_t out_fcaps = (snap && snap->out_flow_caps <= 256U) ?
+				     snap->out_flow_caps : (snap ? 256U : 0U);
+		append_app_limits_json(&jb, &app_cat, NULL, fcaps, out_fcaps);
 		zc_buf_puts(&jb, "\n");
 		if (!jb.oom && jb.data)
 			fputs(jb.data, stdout);
@@ -5086,24 +5916,56 @@ static int cmd_app_limit(int argc, char **argv)
 		else
 			snprintf(tag, sizeof(tag), "cat:%u", (unsigned int)cat_id);
 
-		/* Ensure NPU SQM + Police hardware flags are active when setting an L7 cap */
-		if (up_k > 0U || dn_k > 0U) {
-			struct zte_npu_qos_op_req fl = {
-				.version = ZTE_NPU_CTL_VERSION,
-				.op = ZTE_NPU_QOS_OP_SET_FLAGS,
-				.flags_mask = ZTE_NPU_QOS_F_SQM_ENABLED | ZTE_NPU_QOS_F_POLICE_ENABLED,
-				.flags_val = ZTE_NPU_QOS_F_SQM_ENABLED | ZTE_NPU_QOS_F_POLICE_ENABLED,
-			};
-			(void)zc_npu_ctl_call(ZTE_NPU_CTL_IOC_QOS_OP, &fl, true);
-		}
-
 		int n = snprintf(cmd, sizeof(cmd),
 				 "flow-cap set group any %s any any any %u %u 0 %s\n",
 				 lip, up_k, dn_k, tag);
 		if (n < 0 || (size_t)n >= sizeof(cmd))
 			return 1;
+
+		/*
+		 * Never silently flip experimental_sqm=Y when SQM is disabled.
+		 * Only enable POLICE_ENABLED if SQM is already active, and roll back
+		 * if flow-cap programming fails.
+		 */
+		bool armed_police = false;
+		if (up_k > 0U || dn_k > 0U) {
+			struct zte_npu_qos_status *qst = calloc(1, sizeof(*qst));
+			uint32_t prev_flags = 0U;
+			if (qst) {
+				qst->version = ZTE_NPU_CTL_VERSION;
+				if (zc_npu_ctl_call(ZTE_NPU_CTL_IOC_GET_QOS_STATUS, qst, false) == 0)
+					prev_flags = qst->flags;
+				free(qst);
+			}
+			if ((prev_flags & ZTE_NPU_QOS_F_SQM_ENABLED) &&
+			    !(prev_flags & ZTE_NPU_QOS_F_POLICE_ENABLED)) {
+				struct zte_npu_qos_op_req fl = {
+					.version = ZTE_NPU_CTL_VERSION,
+					.op = ZTE_NPU_QOS_OP_SET_FLAGS,
+					.flags_mask = ZTE_NPU_QOS_F_POLICE_ENABLED,
+					.flags_val = ZTE_NPU_QOS_F_POLICE_ENABLED,
+				};
+				int frc = zc_npu_ctl_call(ZTE_NPU_CTL_IOC_QOS_OP, &fl, true);
+				if (frc < 0) {
+					fprintf(stderr, "sqm-npu-ctl: enable police flag failed: %s\n",
+						strerror(-frc));
+					return 1;
+				}
+				armed_police = true;
+			}
+		}
+
 		int rc = zc_npu_sqm_cmd(cmd, (size_t)n);
 		if (rc < 0) {
+			if (armed_police) {
+				struct zte_npu_qos_op_req fl = {
+					.version = ZTE_NPU_CTL_VERSION,
+					.op = ZTE_NPU_QOS_OP_SET_FLAGS,
+					.flags_mask = ZTE_NPU_QOS_F_POLICE_ENABLED,
+					.flags_val = 0U,
+				};
+				(void)zc_npu_ctl_call(ZTE_NPU_CTL_IOC_QOS_OP, &fl, true);
+			}
 			fprintf(stderr, "sqm-npu-ctl: app-limit set failed: %s\n",
 				strerror(-rc));
 			return 1;
@@ -5117,17 +5979,74 @@ static int cmd_app_limit(int argc, char **argv)
 	return 2;
 }
 
+static int sqm_ctl_lock_acquire(void)
+{
+	char dir_rel[384], lock_rel[384];
+
+	(void)mkdir(zc_rel_path("/var/run", dir_rel, sizeof(dir_rel)), 0755);
+	int fd = open(zc_rel_path(SQM_CTL_LOCK_PATH, lock_rel, sizeof(lock_rel)),
+		      O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+	if (fd < 0)
+		return -errno;
+	while (flock(fd, LOCK_EX) != 0) {
+		if (errno != EINTR) {
+			int err = -errno;
+			close(fd);
+			return err;
+		}
+	}
+	return fd;
+}
+
+static void sqm_ctl_lock_release(int fd)
+{
+	if (fd >= 0) {
+		(void)flock(fd, LOCK_UN);
+		close(fd);
+	}
+}
+
+static bool sqm_ctl_cmd_is_mutating(const char *sub, int argc, char **argv)
+{
+	if (!strcmp(sub, "status") || !strcmp(sub, "mac-snap") ||
+	    !strcmp(sub, "connections"))
+		return false;
+	if (!strcmp(sub, "app-limit") && argc >= 3 && !strcmp(argv[2], "list"))
+		return false;
+	return !strcmp(sub, "mac-clear") || !strcmp(sub, "hist-flush") ||
+	       !strcmp(sub, "hist-clear") || !strcmp(sub, "sync-mac-policy") ||
+	       !strcmp(sub, "apply") || !strcmp(sub, "start") ||
+	       !strcmp(sub, "reload") || !strcmp(sub, "stop") ||
+	       !strcmp(sub, "oaf-reload") || !strcmp(sub, "set-weights") ||
+	       !strcmp(sub, "flow-limit") || !strcmp(sub, "app-limit") ||
+	       !strcmp(sub, "host-limit") || !strcmp(sub, "unlearn") ||
+	       !strcmp(sub, "whitelist-add") || !strcmp(sub, "whitelist-del") ||
+	       !strcmp(sub, "reset-stats");
+}
+
 int sqm_npu_ctl_main(int argc, char **argv)
 {
 	const char *sub = (argc >= 2) ? argv[1] : "status";
+	int lock_fd = -1;
+	int rc = 2;
+	bool need_procd_notify = false;
 
-	if (!strcmp(sub, "status"))
-		return cmd_status_json();
-	if (!strcmp(sub, "mac-snap"))
-		return cmd_mac_snap_json(argc, argv);
-	if (!strcmp(sub, "mac-clear"))
-		return cmd_mac_clear(argc, argv);
-	if (!strcmp(sub, "hist-flush")) {
+	if (sqm_ctl_cmd_is_mutating(sub, argc, argv)) {
+		lock_fd = sqm_ctl_lock_acquire();
+		if (lock_fd < 0) {
+			fprintf(stderr, "sqm-npu-ctl: failed to lock %s: %s\n",
+				SQM_CTL_LOCK_PATH, strerror(-lock_fd));
+			return 1;
+		}
+	}
+
+	if (!strcmp(sub, "status")) {
+		rc = cmd_status_json();
+	} else if (!strcmp(sub, "mac-snap")) {
+		rc = cmd_mac_snap_json(argc, argv);
+	} else if (!strcmp(sub, "mac-clear")) {
+		rc = cmd_mac_clear(argc, argv);
+	} else if (!strcmp(sub, "hist-flush")) {
 		bool force = false, quiet = false;
 		for (int i = 2; i < argc; i++) {
 			if (!strcmp(argv[i], "--force"))
@@ -5135,96 +6054,108 @@ int sqm_npu_ctl_main(int argc, char **argv)
 			else if (!strcmp(argv[i], "--quiet"))
 				quiet = true;
 		}
-		return cmd_hist_flush(force, !quiet);
-	}
-	if (!strcmp(sub, "hist-clear"))
-		return cmd_hist_clear(argc, argv);
-	if (!strcmp(sub, "sync-mac-policy"))
-		return sync_mac_policy_runtime(NULL, argc >= 3 && !strcmp(argv[2], "--force"));
-	if (!strcmp(sub, "connections"))
-		return cmd_connections_json();
-	if (!strcmp(sub, "apply"))
-		return cmd_apply_policy(true);
-	if (!strcmp(sub, "start") || !strcmp(sub, "reload"))
-		return cmd_apply_policy(false);
-	if (!strcmp(sub, "stop"))
-		return cmd_stop_policy();
-	if (!strcmp(sub, "oaf-reload"))
-		return cmd_oaf_reload();
-	if (!strcmp(sub, "set-weights"))
-		return cmd_set_weights(argc, argv);
-	if (!strcmp(sub, "flow-limit"))
-		return cmd_flow_limit(argc, argv);
-	if (!strcmp(sub, "app-limit"))
-		return cmd_app_limit(argc, argv);
-	if (!strcmp(sub, "host-limit"))
-		return cmd_host_limit(argc, argv);
-	if (!strcmp(sub, "unlearn")) {
+		rc = cmd_hist_flush(force, !quiet);
+	} else if (!strcmp(sub, "hist-clear")) {
+		rc = cmd_hist_clear(argc, argv);
+	} else if (!strcmp(sub, "sync-mac-policy")) {
+		rc = sync_mac_policy_runtime(NULL, argc >= 3 && !strcmp(argv[2], "--force"));
+	} else if (!strcmp(sub, "connections")) {
+		rc = cmd_connections_json();
+	} else if (!strcmp(sub, "apply")) {
+		rc = cmd_apply_policy(true, false);
+		need_procd_notify = (rc == 0);
+	} else if (!strcmp(sub, "start")) {
+		rc = cmd_apply_policy(false, true);
+	} else if (!strcmp(sub, "reload")) {
+		rc = cmd_apply_policy(false, false);
+	} else if (!strcmp(sub, "stop")) {
+		rc = cmd_stop_policy();
+	} else if (!strcmp(sub, "oaf-reload")) {
+		rc = cmd_oaf_reload();
+	} else if (!strcmp(sub, "set-weights")) {
+		rc = cmd_set_weights(argc, argv);
+	} else if (!strcmp(sub, "flow-limit")) {
+		rc = cmd_flow_limit(argc, argv);
+	} else if (!strcmp(sub, "app-limit")) {
+		rc = cmd_app_limit(argc, argv);
+	} else if (!strcmp(sub, "host-limit")) {
+		rc = cmd_host_limit(argc, argv);
+	} else if (!strcmp(sub, "unlearn")) {
 		const char *target = (argc >= 3) ? argv[2] : "all";
 		if (strcmp(target, "all") != 0 && !zc_valid_ip_or_cidr(target, false)) {
 			fprintf(stderr, "sqm-npu-ctl: invalid unlearn target '%s'\n", target);
-			return 1;
+			rc = 1;
+		} else {
+			char cmd[128];
+			int n = snprintf(cmd, sizeof(cmd), "unlearn %s\n", target);
+			if (n < 0 || (size_t)n >= sizeof(cmd))
+				rc = 1;
+			else
+				rc = zc_npu_sqm_cmd(cmd, (size_t)n) == 0 ? 0 : 1;
 		}
-		char cmd[128];
-		int n = snprintf(cmd, sizeof(cmd), "unlearn %s\n", target);
-		if (n < 0 || (size_t)n >= sizeof(cmd))
-			return 1;
-		return zc_npu_sqm_cmd(cmd, (size_t)n) == 0 ? 0 : 1;
-	}
-	if (!strcmp(sub, "whitelist-add") && argc >= 3) {
-		char cmd[128];
-		if (!zc_valid_ip_or_cidr(argv[2], true)) {
-			fprintf(stderr, "sqm-npu-ctl: invalid whitelist entry '%s'\n", argv[2]);
-			return 1;
-		}
-		int n = snprintf(cmd, sizeof(cmd), "whitelist add %s\n", argv[2]);
-		if (n < 0 || (size_t)n >= sizeof(cmd))
-			return 1;
-		if (zc_npu_sqm_cmd(cmd, (size_t)n) != 0)
-			return 1;
-		if (!zc_root_prefix()[0] && access("/sbin/uci", X_OK) == 0) {
-			char uc1[128], uc2[128];
-			int u1 = snprintf(uc1, sizeof(uc1),
-					  "del_list sqm-npu.wan.whitelist_ip='%s'", argv[2]);
-			int u2 = snprintf(uc2, sizeof(uc2),
-					  "add_list sqm-npu.wan.whitelist_ip='%s'", argv[2]);
-			if (u1 > 0 && (size_t)u1 < sizeof(uc1) &&
-			    u2 > 0 && (size_t)u2 < sizeof(uc2)) {
-				const char *cmds[] = { uc1, uc2, "commit sqm-npu" };
-				(void)zc_uci_run_batch(cmds, 3);
-			}
-		}
-		return 0;
-	}
-	if (!strcmp(sub, "whitelist-del") && argc >= 3) {
+	} else if (!strcmp(sub, "whitelist-add") && argc >= 3) {
 		char cmd[128];
 		if (!zc_valid_ip_or_cidr(argv[2], true)) {
 			fprintf(stderr, "sqm-npu-ctl: invalid whitelist entry '%s'\n", argv[2]);
-			return 1;
-		}
-		int n = snprintf(cmd, sizeof(cmd), "whitelist del %s\n", argv[2]);
-		if (n < 0 || (size_t)n >= sizeof(cmd))
-			return 1;
-		if (zc_npu_sqm_cmd(cmd, (size_t)n) != 0)
-			return 1;
-		if (!zc_root_prefix()[0] && access("/sbin/uci", X_OK) == 0) {
-			char uc1[128];
-			int u1 = snprintf(uc1, sizeof(uc1),
-					  "del_list sqm-npu.wan.whitelist_ip='%s'", argv[2]);
-			if (u1 > 0 && (size_t)u1 < sizeof(uc1)) {
-				const char *cmds[] = { uc1, "commit sqm-npu" };
-				(void)zc_uci_run_batch(cmds, 2);
+			rc = 1;
+		} else {
+			int n = snprintf(cmd, sizeof(cmd), "whitelist add %s\n", argv[2]);
+			if (n < 0 || (size_t)n >= sizeof(cmd) ||
+			    zc_npu_sqm_cmd(cmd, (size_t)n) != 0) {
+				rc = 1;
+			} else {
+				if (!zc_root_prefix()[0] && access("/sbin/uci", X_OK) == 0) {
+					char uc1[128], uc2[128];
+					int u1 = snprintf(uc1, sizeof(uc1),
+							  "del_list sqm-npu.wan.whitelist_ip='%s'", argv[2]);
+					int u2 = snprintf(uc2, sizeof(uc2),
+							  "add_list sqm-npu.wan.whitelist_ip='%s'", argv[2]);
+					if (u1 > 0 && (size_t)u1 < sizeof(uc1) &&
+					    u2 > 0 && (size_t)u2 < sizeof(uc2)) {
+						const char *cmds[] = { uc1, uc2, "commit sqm-npu" };
+						(void)zc_uci_run_batch(cmds, 3);
+					}
+				}
+				rc = 0;
 			}
 		}
-		return 0;
+	} else if (!strcmp(sub, "whitelist-del") && argc >= 3) {
+		char cmd[128];
+		if (!zc_valid_ip_or_cidr(argv[2], true)) {
+			fprintf(stderr, "sqm-npu-ctl: invalid whitelist entry '%s'\n", argv[2]);
+			rc = 1;
+		} else {
+			int n = snprintf(cmd, sizeof(cmd), "whitelist del %s\n", argv[2]);
+			if (n < 0 || (size_t)n >= sizeof(cmd) ||
+			    zc_npu_sqm_cmd(cmd, (size_t)n) != 0) {
+				rc = 1;
+			} else {
+				if (!zc_root_prefix()[0] && access("/sbin/uci", X_OK) == 0) {
+					char uc1[128];
+					int u1 = snprintf(uc1, sizeof(uc1),
+							  "del_list sqm-npu.wan.whitelist_ip='%s'", argv[2]);
+					if (u1 > 0 && (size_t)u1 < sizeof(uc1)) {
+						const char *cmds[] = { uc1, "commit sqm-npu" };
+						(void)zc_uci_run_batch(cmds, 2);
+					}
+				}
+				rc = 0;
+			}
+		}
+	} else if (!strcmp(sub, "reset-stats")) {
+		rc = zc_npu_sqm_cmd("reset-stats\n", 12U) == 0 ? 0 : 1;
+	} else {
+		fprintf(stderr,
+			"Usage: sqm-npu-ctl <status|mac-snap [start end]|mac-clear [mac|all]|"
+			"hist-flush [--force]|hist-clear <all|before date|start [end]>|"
+			"sync-mac-policy|connections|apply|start|stop|oaf-reload|set-weights|"
+			"flow-limit|app-limit|host-limit|unlearn|whitelist-add|whitelist-del|reset-stats>\n");
+		rc = 2;
 	}
-	if (!strcmp(sub, "reset-stats"))
-		return zc_npu_sqm_cmd("reset-stats\n", 12U) == 0 ? 0 : 1;
 
-	fprintf(stderr,
-		"Usage: sqm-npu-ctl <status|mac-snap [start end]|mac-clear [mac|all]|"
-		"hist-flush [--force]|hist-clear <all|before date|start [end]>|"
-		"sync-mac-policy|connections|apply|start|stop|oaf-reload|set-weights|"
-		"flow-limit|app-limit|host-limit|unlearn|whitelist-add|whitelist-del|reset-stats>\n");
-	return 2;
+	sqm_ctl_lock_release(lock_fd);
+	/* Notify procd AFTER releasing global lock so SIGTERM->hist-flush cannot deadlock */
+	if (need_procd_notify)
+		notify_procd_sqm_reload();
+	return rc;
 }
