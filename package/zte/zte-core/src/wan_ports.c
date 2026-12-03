@@ -6,16 +6,30 @@
 
 #include <ctype.h>
 #include <dirent.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
+#include <syslog.h>
 #include <unistd.h>
 
 struct str_set {
 	char items[32][32];
 	size_t count;
 };
+
+static bool set_contains(const struct str_set *s, const char *val)
+{
+	if (!val || !*val)
+		return false;
+	for (size_t i = 0; i < s->count; i++) {
+		if (strcmp(s->items[i], val) == 0)
+			return true;
+	}
+	return false;
+}
 
 static void set_add(struct str_set *s, const char *val)
 {
@@ -359,13 +373,80 @@ static void collect_uci_network_devs(const struct zc_uci_doc *net_doc,
 	}
 }
 
+static bool is_pon_l3_dev_name(const char *dev)
+{
+	if (!dev || !*dev)
+		return false;
+	if (strcmp(dev, "pon") == 0)
+		return true;
+	if (strncmp(dev, "pon.", 4) != 0 || !dev[4] || strlen(dev) >= 32)
+		return false;
+	if (!isdigit((unsigned char)dev[4]))
+		return false;
+	for (const char *p = dev + 4; *p; p++) {
+		if (!isdigit((unsigned char)*p) && *p != '.')
+			return false;
+		if (*p == '.' && (*(p + 1) == '.' || *(p + 1) == '\0'))
+			return false;
+	}
+	return true;
+}
+
+static bool has_active_l3_pon_wan(const struct zc_uci_doc *net_doc)
+{
+	if (!net_doc)
+		return false;
+
+	for (const struct zc_uci_sec *s = net_doc->secs; s; s = s->next) {
+		const char *proto, *dev;
+		char brport_p[256];
+
+		if (!s->type || strcmp(s->type, "interface") != 0)
+			continue;
+		if (s->name && *s->name) {
+			if (strcasecmp(s->name, "loopback") == 0 ||
+			    strncasecmp(s->name, "lan", 3) == 0 ||
+			    strncasecmp(s->name, "zte_iptv", 8) == 0 ||
+			    strncasecmp(s->name, "iptv", 4) == 0 ||
+			    strncasecmp(s->name, "tr069", 5) == 0 ||
+			    strncasecmp(s->name, "voip", 4) == 0)
+				continue;
+		}
+
+		proto = zc_uci_get(s, "proto", "");
+		if (strcmp(proto, "pppoe") != 0 &&
+		    strcmp(proto, "dhcp") != 0 &&
+		    strcmp(proto, "static") != 0)
+			continue;
+
+		if (!zc_uci_get_bool(s, "auto", true) ||
+		    zc_uci_get_bool(s, "disabled", false) ||
+		    !zc_uci_get_bool(s, "defaultroute", true))
+			continue;
+
+		dev = zc_uci_get(s, "device", "");
+		if (!*dev)
+			dev = zc_uci_get(s, "ifname", "");
+		if (!is_pon_l3_dev_name(dev))
+			continue;
+
+		snprintf(brport_p, sizeof(brport_p), "/sys/class/net/%s/brport", dev);
+		if (path_exists_rel(brport_p))
+			continue;
+
+		return true;
+	}
+	return false;
+}
+
 void zc_collect_wan_phys_ports(struct zte_npu_wan_ports_req *req_out)
 {
-	struct zc_uci_doc fw_doc, net_doc;
+	struct zc_uci_doc fw_doc, net_doc = { .secs = NULL };
 	struct str_set wan_nets = { .count = 0 };
 	struct str_set cand_devs = { .count = 0 };
 	struct str_set phys_ports = { .count = 0 };
 	bool is_dsa = detect_dsa_topology();
+	bool have_net_doc = false;
 
 	memset(req_out, 0, sizeof(*req_out));
 	req_out->version = ZTE_NPU_CTL_VERSION;
@@ -395,9 +476,9 @@ void zc_collect_wan_phys_ports(struct zte_npu_wan_ports_req *req_out)
 	}
 
 	if (zc_uci_load("/etc/config/network", &net_doc) == 0) {
+		have_net_doc = true;
 		for (size_t i = 0; i < wan_nets.count; i++)
 			collect_uci_network_devs(&net_doc, wan_nets.items[i], &cand_devs);
-		zc_uci_free(&net_doc);
 	}
 
 	for (size_t i = 0; i < cand_devs.count; i++)
@@ -414,6 +495,22 @@ void zc_collect_wan_phys_ports(struct zte_npu_wan_ports_req *req_out)
 	    path_exists_rel("/sys/class/net/pon") &&
 	    !path_exists_rel("/sys/class/net/pon/brport"))
 		set_add(&phys_ports, "pon");
+
+	/*
+	 * Unzoned L3 PON WAN fallback: if the user deleted `wan` and created a
+	 * manual L3 PON WAN (pppoe/dhcp/static on `pon` or `pon.<vid>`) without
+	 * attaching it to firewall zone `wan`, keep `pon` registered as a WAN
+	 * port so NPU hardware flow offloading is never silently cleared.
+	 */
+	if (have_net_doc && !is_dsa && !set_contains(&phys_ports, "pon") &&
+	    is_pon_port_name("pon") &&
+	    path_exists_rel("/sys/class/net/pon") &&
+	    !path_exists_rel("/sys/class/net/pon/brport") &&
+	    has_active_l3_pon_wan(&net_doc))
+		set_add(&phys_ports, "pon");
+
+	if (have_net_doc)
+		zc_uci_free(&net_doc);
 
 	/*
 	 * Keep `pon` first when both PON and an Ethernet secondary WAN are
@@ -461,10 +558,41 @@ int zx279133_wan_ports_main(int argc, char **argv)
 	}
 
 	zc_collect_wan_phys_ports(&req);
-	rc = zc_npu_ctl_call(ZTE_NPU_CTL_IOC_SYNC_WAN_PORTS, &req, true);
+	{
+		int fd = zc_npu_ctl_open(true);
+		if (fd < 0) {
+			/* Tolerate early boot when kmod-zte-fnoffload is not yet loaded */
+			if (fd == -ENOENT || fd == -ENODEV || fd == -ENXIO)
+				return 0;
+			openlog("zx279133-wan-ports", LOG_PID, LOG_DAEMON);
+			syslog(LOG_WARNING, "open ctl failed: %s", strerror(-fd));
+			closelog();
+			fprintf(stderr, "zx279133-wan-ports: open ctl failed: %s\n",
+				strerror(-fd));
+			return 1;
+		}
+		rc = zc_npu_ctl_ioctl(fd, ZTE_NPU_CTL_IOC_SYNC_WAN_PORTS, &req);
+		zc_npu_ctl_close(fd);
+	}
 	if (rc < 0) {
-		/* Tolerate early boot when kmod-zte-fnoffload is not yet loaded */
-		return 0;
+		char want[160];
+		size_t pos = 0;
+
+		want[0] = '\0';
+		for (uint32_t i = 0; i < req.count && i < ZTE_NPU_WAN_MAX_PORTS; i++) {
+			int n = snprintf(want + pos, sizeof(want) - pos, "%s%s",
+					 i ? "," : "", req.ifnames[i]);
+			if (n < 0 || (size_t)n >= sizeof(want) - pos)
+				break;
+			pos += (size_t)n;
+		}
+		openlog("zx279133-wan-ports", LOG_PID, LOG_DAEMON);
+		syslog(LOG_WARNING, "sync [%s] failed: %s",
+		       want[0] ? want : "none", strerror(-rc));
+		closelog();
+		fprintf(stderr, "zx279133-wan-ports: sync [%s] failed: %s\n",
+			want[0] ? want : "none", strerror(-rc));
+		return 1;
 	}
 	return 0;
 }

@@ -936,6 +936,11 @@ int zte_parse_paramtag_buf(const uint8_t *buf, size_t len,
 	static const uint8_t magic[8] = { 'T', 'A', 'G', 'H', '0', '2', '0', '1' };
 	ssize_t pos = -1;
 	char gpon_pw[24] = { 0 };
+	char sky_gpon_pw[24] = { 0 };
+	char raw_2180[36] = { 0 };
+	char raw_2181[36] = { 0 };
+	char raw_2182[36] = { 0 };
+	char alt_mac[18] = { 0 };
 	size_t i, cur;
 
 	if (!buf || !out || len < 26)
@@ -977,6 +982,15 @@ int zte_parse_paramtag_buf(const uint8_t *buf, size_t len,
 					 val[0], val[1], val[2],
 					 val[3], val[4], val[5]);
 			break;
+		case 32769:
+			if (vlen >= 6 &&
+			    (val[0] & 0x01U) == 0 &&
+			    (val[0] | val[1] | val[2] | val[3] | val[4] | val[5]) != 0)
+				snprintf(alt_mac, sizeof(alt_mac),
+					 "%02x:%02x:%02x:%02x:%02x:%02x",
+					 val[0], val[1], val[2],
+					 val[3], val[4], val[5]);
+			break;
 		case 512:
 			tagh_copy_ascii(val, vlen, out->sn, sizeof(out->sn), false);
 			break;
@@ -990,6 +1004,11 @@ int zte_parse_paramtag_buf(const uint8_t *buf, size_t len,
 			tagh_copy_ascii(val, vlen, out->model,
 					sizeof(out->model), true);
 			break;
+		case 2183:
+			if (!out->model[0])
+				tagh_copy_ascii(val, vlen, out->model,
+						sizeof(out->model), true);
+			break;
 		case 2176:
 			tagh_copy_ascii(val, vlen, out->vendor_id,
 					sizeof(out->vendor_id), false);
@@ -998,27 +1017,60 @@ int zte_parse_paramtag_buf(const uint8_t *buf, size_t len,
 			tagh_copy_ascii(val, vlen, out->vssn,
 					sizeof(out->vssn), false);
 			break;
+		case 2178:
+			tagh_copy_ascii(val, vlen, sky_gpon_pw,
+					sizeof(sky_gpon_pw), false);
+			break;
 		case 2179:
 			tagh_copy_ascii(val, vlen, out->regid,
 					sizeof(out->regid), false);
 			break;
 		case 2180:
-			tagh_copy_ascii(val, vlen, gpon_pw,
-					sizeof(gpon_pw), false);
+			tagh_copy_ascii(val, vlen, raw_2180,
+					sizeof(raw_2180), false);
 			break;
 		case 2181:
-			tagh_copy_ascii(val, vlen, out->loid,
-					sizeof(out->loid), false);
+			tagh_copy_ascii(val, vlen, raw_2181,
+					sizeof(raw_2181), false);
 			break;
 		case 2182:
-			tagh_copy_ascii(val, vlen, out->loid_passwd,
-					sizeof(out->loid_passwd), false);
+			tagh_copy_ascii(val, vlen, raw_2182,
+					sizeof(raw_2182), false);
 			break;
 		default:
 			break;
 		}
 		cur += 6 + vlen;
 	}
+
+	if (!out->mac[0] && alt_mac[0])
+		snprintf(out->mac, sizeof(out->mac), "%s", alt_mac);
+
+	/*
+	 * Reconcile OEM TAGH0201 vendor sub-schemas (verified from sismac):
+	 *  - Skyworth ("SKYW"): 2178=GPONPWD, 2180=PONLOID, 2181=PONPASSWD,
+	 *    2182=EPONSN (8-hex VSSN), 2183=MODELID.
+	 *  - ZTE ("ZTEG" / generic): 2180=GPONPWD, 2181=LOID, 2182=LOID_PASSWD.
+	 */
+	if (strncasecmp(out->vendor_id, "SKYW", 4U) == 0 ||
+	    strncasecmp(out->sn, "SKYW", 4U) == 0) {
+		snprintf(gpon_pw, sizeof(gpon_pw), "%s", sky_gpon_pw);
+		snprintf(out->loid, sizeof(out->loid), "%s", raw_2180);
+		snprintf(out->loid_passwd, sizeof(out->loid_passwd), "%s", raw_2181);
+		if (!out->vssn[0] && raw_2182[0])
+			snprintf(out->vssn, sizeof(out->vssn), "%s", raw_2182);
+	} else {
+		snprintf(gpon_pw, sizeof(gpon_pw), "%.*s",
+			 (int)(sizeof(gpon_pw) - 1), raw_2180);
+		snprintf(out->loid, sizeof(out->loid), "%.*s",
+			 (int)(sizeof(out->loid) - 1), raw_2181);
+		snprintf(out->loid_passwd, sizeof(out->loid_passwd), "%.*s",
+			 (int)(sizeof(out->loid_passwd) - 1), raw_2182);
+	}
+	zte_secure_zero(sky_gpon_pw, sizeof(sky_gpon_pw));
+	zte_secure_zero(raw_2180, sizeof(raw_2180));
+	zte_secure_zero(raw_2181, sizeof(raw_2181));
+	zte_secure_zero(raw_2182, sizeof(raw_2182));
 
 	/*
 	 * On boards like G7615 CU (V1.1), tag 512 holds a 19-char factory/board
@@ -1049,6 +1101,10 @@ int zte_parse_paramtag_buf(const uint8_t *buf, size_t len,
 		snprintf(out->vendor_id, sizeof(out->vendor_id), "%.4s", out->sn);
 		snprintf(out->vssn, sizeof(out->vssn), "%.8s", out->sn + 4);
 	}
+
+	if (!out->loid[0] && out->vssn[0] &&
+	    strcasecmp(out->loid_passwd, out->vssn) == 0)
+		zte_secure_zero(out->loid_passwd, sizeof(out->loid_passwd));
 
 	if (out->loid[0] && !out->loid_passwd[0] && gpon_pw[0])
 		snprintf(out->loid_passwd, sizeof(out->loid_passwd), "%s", gpon_pw);
@@ -1254,68 +1310,76 @@ int zte_load_factory_info(struct zte_factory_info *out, bool force_refresh)
 
 	{
 		static const char * const part_names[] = {
-			"parameter tags", "parameter_tags", "tagparam"
+			"parameter tags", "parameter_tags", "tagparam", "wlan"
 		};
-		const char *matched_part = NULL;
+		char first_idx[32] = "";
+		bool any_part = false;
 		size_t pi;
 
 		for (pi = 0; pi < sizeof(part_names) / sizeof(part_names[0]); pi++) {
 			if (zte_find_mtd_dev(part_names[pi], dev_path,
 					     sizeof(dev_path), idx_name,
-					     sizeof(idx_name)) == 0) {
-				matched_part = part_names[pi];
+					     sizeof(idx_name)) != 0)
+				continue;
+
+			if (!any_part) {
+				any_part = true;
+				snprintf(first_idx, sizeof(first_idx), "%s", idx_name);
+				if (access("/tagparam/paramtag", R_OK) == 0)
+					ret = parse_paramtag_file("/tagparam/paramtag", out);
+			}
+
+#ifdef __linux__
+			/* PON ONUs store (/tagparam)/paramtag inside a read-only JFFS2 partition. */
+			if (ret != 0 && strncmp(idx_name, "mtd", 3) == 0 &&
+			    isdigit((unsigned char)idx_name[3])) {
+				int idx_num = atoi(idx_name + 3);
+				char blk_dev[64], mtd_src[64], mnt_dir[64], fpath[128];
+				struct stat sb;
+				bool mounted = false;
+
+				snprintf(blk_dev, sizeof(blk_dev), "/dev/mtdblock%d", idx_num);
+				if (stat(blk_dev, &sb) != 0)
+					(void)mknod(blk_dev, S_IFBLK | 0600, makedev(31, idx_num));
+
+				snprintf(mtd_src, sizeof(mtd_src), "mtd:%s", part_names[pi]);
+				snprintf(mnt_dir, sizeof(mnt_dir), "/tmp/zte-paramtag-%d", (int)getpid());
+				if (mkdir(mnt_dir, 0700) == 0) {
+					if (mount(blk_dev, mnt_dir, "jffs2", MS_RDONLY, NULL) == 0 ||
+					    mount(mtd_src, mnt_dir, "jffs2", MS_RDONLY, NULL) == 0 ||
+					    mount(idx_name, mnt_dir, "jffs2", MS_RDONLY, NULL) == 0) {
+						mounted = true;
+					}
+					if (mounted) {
+						snprintf(fpath, sizeof(fpath), "%s/tagparam/paramtag", mnt_dir);
+						ret = parse_paramtag_file(fpath, out);
+						if (ret != 0) {
+							snprintf(fpath, sizeof(fpath), "%s/paramtag", mnt_dir);
+							ret = parse_paramtag_file(fpath, out);
+						}
+						(void)umount(mnt_dir);
+					}
+					(void)rmdir(mnt_dir);
+				}
+			}
+#endif
+			if (ret != 0)
+				ret = parse_paramtag_file(dev_path, out);
+			if (ret == 0) {
+				snprintf(out->param_part, sizeof(out->param_part), "%s", idx_name);
 				break;
 			}
 		}
-		if (!matched_part) {
+
+		if (!any_part) {
 			snprintf(out->param_part, sizeof(out->param_part), "missing");
 			read_sysinfo_model(out->model, sizeof(out->model));
 			read_fallback_hw_ver(out);
 			return -ENOENT;
 		}
-		snprintf(out->param_part, sizeof(out->param_part), "%s", idx_name);
-
-		if (access("/tagparam/paramtag", R_OK) == 0)
-			ret = parse_paramtag_file("/tagparam/paramtag", out);
-
-#ifdef __linux__
-		/* PON ONUs store (/tagparam)/paramtag inside a read-only JFFS2 partition. */
-		if (ret != 0 && strncmp(idx_name, "mtd", 3) == 0 &&
-		    isdigit((unsigned char)idx_name[3])) {
-			int idx_num = atoi(idx_name + 3);
-			char blk_dev[64], mtd_src[64], mnt_dir[64], fpath[128];
-			struct stat sb;
-			bool mounted = false;
-
-			snprintf(blk_dev, sizeof(blk_dev), "/dev/mtdblock%d", idx_num);
-			if (stat(blk_dev, &sb) != 0)
-				(void)mknod(blk_dev, S_IFBLK | 0600, makedev(31, idx_num));
-
-			snprintf(mtd_src, sizeof(mtd_src), "mtd:%s", matched_part);
-			snprintf(mnt_dir, sizeof(mnt_dir), "/tmp/zte-paramtag-%d", (int)getpid());
-			if (mkdir(mnt_dir, 0700) == 0) {
-				if (mount(blk_dev, mnt_dir, "jffs2", MS_RDONLY, NULL) == 0 ||
-				    mount(mtd_src, mnt_dir, "jffs2", MS_RDONLY, NULL) == 0 ||
-				    mount(idx_name, mnt_dir, "jffs2", MS_RDONLY, NULL) == 0) {
-					mounted = true;
-				}
-				if (mounted) {
-					snprintf(fpath, sizeof(fpath), "%s/tagparam/paramtag", mnt_dir);
-					ret = parse_paramtag_file(fpath, out);
-					if (ret != 0) {
-						snprintf(fpath, sizeof(fpath), "%s/paramtag", mnt_dir);
-						ret = parse_paramtag_file(fpath, out);
-					}
-					(void)umount(mnt_dir);
-				}
-				(void)rmdir(mnt_dir);
-			}
-		}
-#endif
+		if (ret != 0)
+			snprintf(out->param_part, sizeof(out->param_part), "%s", first_idx);
 	}
-
-	if (ret != 0)
-		ret = parse_paramtag_file(dev_path, out);
 
 	if (!out->model[0])
 		read_sysinfo_model(out->model, sizeof(out->model));
@@ -1705,6 +1769,9 @@ static void apply_common_pon_opt(struct zte_uci_cfg *cfg, const char *key,
 	} else if (!strcmp(key, "equipment_id") && *val &&
 		   (!only_if_empty || !cfg->equipment_id[0])) {
 		snprintf(cfg->equipment_id, sizeof(cfg->equipment_id), "%s", val);
+	} else if ((!strcmp(key, "onu_model") || !strcmp(key, "short_model")) &&
+		   *val && (!only_if_empty || !cfg->onu_model[0])) {
+		snprintf(cfg->onu_model, sizeof(cfg->onu_model), "%s", val);
 	} else if (!strcmp(key, "hardware_version") && *val &&
 		   (!only_if_empty || !cfg->hw_ver[0])) {
 		snprintf(cfg->hw_ver, sizeof(cfg->hw_ver), "%s", val);
