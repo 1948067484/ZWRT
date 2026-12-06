@@ -27,6 +27,28 @@ TPROXY_FWMARK_HEX="0x163"
 TPROXY_RT_TABLE="2023"
 TPROXY_RT_PREF="2023"
 
+prism_core_pids() {
+	local p comm
+	for p in $(pgrep -f "[-][d] ${RUNTIME_DIR} [-][f] ${RUNTIME_DIR}/[c]onfig[.]yaml" 2>/dev/null || true); do
+		[ "$p" != "$$" ] && [ "$p" != "${PPID:-0}" ] || continue
+		if [ -r "/proc/$p/comm" ]; then
+			comm="$(cat "/proc/$p/comm" 2>/dev/null || true)"
+			case "$comm" in
+				sh|ash|bash|busybox|pgrep|pkill|prism-ctl|luci-sysupgrade*) continue ;;
+			esac
+		fi
+		printf '%s\n' "$p"
+	done
+}
+
+prism_core_pid() {
+	prism_core_pids | head -n 1
+}
+
+prism_core_running() {
+	[ -n "$(prism_core_pid)" ]
+}
+
 log_msg() {
 	logger -t prism "$*"
 	mkdir -p "$RUNTIME_DIR"
@@ -122,6 +144,25 @@ probe_core_version() {
 
 short_sleep() {
 	sleep 0.2 2>/dev/null || sleep 1
+}
+
+# Bounded policy-rule cleanup: avoids infinite spin if `ip rule del` keeps
+# returning 0 (e.g. non-deletable/occupied rule, wrapper quirk, or race).
+del_ip_rules_by_pref() {
+	local fam="$1" pref="$2" n=0
+	[ -n "$pref" ] || return 0
+	while [ "$n" -lt 64 ]; do
+		if [ "$fam" = "6" ]; then
+			ip -6 rule del pref "$pref" 2>/dev/null || break
+		else
+			ip rule del pref "$pref" 2>/dev/null || break
+		fi
+		n=$((n + 1))
+	done
+	if [ "$n" -ge 64 ]; then
+		log_msg "warn: ip${fam:+ -$fam} rule del pref $pref hit retry cap (64)"
+	fi
+	return 0
 }
 
 # Global DAG lock order invariant: prism.lock (FD 8) -> fw4.lock (FD 7).
@@ -1213,21 +1254,33 @@ write_fw4_include_files() {
 	local tmp_out="${RUNTIME_DIR}/fw4-output.nft.tmp.$$"
 	{
 		printf 'iifname "%s" accept comment "prism_tun_accept"\n' "$CFG_TUN_DEV"
-		[ "$eff_mode" = "hybrid" ] && printf 'meta mark %s accept comment "prism_tun_accept"\n' "$TPROXY_FWMARK_HEX"
-	} > "$tmp_in" && mv -f "$tmp_in" "${RUNTIME_DIR}/fw4-input.nft"
+		if [ "$eff_mode" = "hybrid" ]; then
+			printf 'meta mark %s accept comment "prism_tun_accept"\n' "$TPROXY_FWMARK_HEX"
+		fi
+	} > "$tmp_in" && mv -f "$tmp_in" "${RUNTIME_DIR}/fw4-input.nft" || {
+		rm -f "$tmp_in"
+		return 1
+	}
 	{
 		printf 'iifname "%s" tcp flags syn / syn,rst tcp option maxseg size set rt mtu comment "prism_tun_accept"\n' "$CFG_TUN_DEV"
 		printf 'oifname "%s" tcp flags syn / syn,rst tcp option maxseg size set rt mtu comment "prism_tun_accept"\n' "$CFG_TUN_DEV"
 		printf 'iifname "%s" accept comment "prism_tun_accept"\n' "$CFG_TUN_DEV"
 		printf 'oifname "%s" accept comment "prism_tun_accept"\n' "$CFG_TUN_DEV"
-	} > "$tmp_fwd" && mv -f "$tmp_fwd" "${RUNTIME_DIR}/fw4-forward.nft"
+	} > "$tmp_fwd" && mv -f "$tmp_fwd" "${RUNTIME_DIR}/fw4-forward.nft" || {
+		rm -f "$tmp_fwd"
+		return 1
+	}
 	printf 'oifname "%s" accept comment "prism_tun_accept"\n' "$CFG_TUN_DEV" > "$tmp_out" && \
-		mv -f "$tmp_out" "${RUNTIME_DIR}/fw4-output.nft"
+		mv -f "$tmp_out" "${RUNTIME_DIR}/fw4-output.nft" || {
+		rm -f "$tmp_out"
+		return 1
+	}
 	return 0
 }
 
 remove_fw4_include_files() {
-	rm -f "${RUNTIME_DIR}/fw4-input.nft" "${RUNTIME_DIR}/fw4-forward.nft" "${RUNTIME_DIR}/fw4-output.nft"
+	rm -f "${RUNTIME_DIR}/fw4-input.nft" "${RUNTIME_DIR}/fw4-forward.nft" "${RUNTIME_DIR}/fw4-output.nft" \
+		"${RUNTIME_DIR}"/fw4-*.nft.tmp.*
 	return 0
 }
 
@@ -1564,7 +1617,7 @@ build_and_apply_firewall() {
 	if [ "$CFG_DNS_HIJACK" = "1" ]; then
 		check_flowproxy_conflict || return 1
 	fi
-	if ! pgrep -f "$RUNTIME_DIR/config.yaml" >/dev/null 2>&1; then
+	if ! prism_core_running; then
 		return 1
 	fi
 	[ -d "/sys/class/net/$CFG_TUN_DEV" ] || return 1
@@ -1701,11 +1754,11 @@ build_and_apply_firewall() {
 		sysctl -w net.ipv4.conf.all.rp_filter=2 >/dev/null 2>&1 || true
 	fi
 	ip route replace "${CFG_FAKE4:-198.18.0.0/15}" dev "$CFG_TUN_DEV" 2>/dev/null || true
-	while ip rule del pref "$RT_PREF" 2>/dev/null; do :; done
+	del_ip_rules_by_pref "" "$RT_PREF"
 	ip rule add fwmark "${FWMARK_HEX}/${FWMARK_MASK}" lookup "$RT_TABLE" pref "$RT_PREF"
 	ip route replace default dev "$CFG_TUN_DEV" table "$RT_TABLE"
 
-	while ip -6 rule del pref "$RT_PREF" 2>/dev/null; do :; done
+	del_ip_rules_by_pref "6" "$RT_PREF"
 	if [ "$CFG_IPV6" = "1" ] && [ -n "$CFG_FAKE6" ]; then
 		ip -6 route replace "$CFG_FAKE6" dev "$CFG_TUN_DEV" 2>/dev/null || true
 		ip -6 rule add fwmark "${FWMARK_HEX}/${FWMARK_MASK}" lookup "$RT_TABLE" pref "$RT_PREF"
@@ -1714,8 +1767,8 @@ build_and_apply_firewall() {
 		ip -6 route flush table "$RT_TABLE" 2>/dev/null || true
 	fi
 
-	while ip rule del pref "$TPROXY_RT_PREF" 2>/dev/null; do :; done
-	while ip -6 rule del pref "$TPROXY_RT_PREF" 2>/dev/null; do :; done
+	del_ip_rules_by_pref "" "$TPROXY_RT_PREF"
+	del_ip_rules_by_pref "6" "$TPROXY_RT_PREF"
 	if [ "$eff_mode" = "hybrid" ]; then
 		ip rule add fwmark "${TPROXY_FWMARK_HEX}/${FWMARK_MASK}" lookup "$TPROXY_RT_TABLE" pref "$TPROXY_RT_PREF"
 		ip route replace local 0.0.0.0/0 dev lo table "$TPROXY_RT_TABLE"
@@ -1798,6 +1851,7 @@ build_and_apply_firewall() {
 
 teardown_dataplane() {
 	load_uci_cfg
+	npu_tun_write "enable=0 bypass_ports=none bypass_ips=none" || true
 	with_fw4_lock teardown_fw4_rules || remove_fw4_include_files
 	nft delete table inet prism 2>/dev/null || true
 
@@ -1812,20 +1866,19 @@ teardown_dataplane() {
 	fi
 
 	ip route del "${CFG_FAKE4:-198.18.0.0/15}" dev "$CFG_TUN_DEV" 2>/dev/null || true
-	while ip rule del pref "$RT_PREF" 2>/dev/null; do :; done
+	del_ip_rules_by_pref "" "$RT_PREF"
 	ip route flush table "$RT_TABLE" 2>/dev/null || true
-	while ip rule del pref "$TPROXY_RT_PREF" 2>/dev/null; do :; done
+	del_ip_rules_by_pref "" "$TPROXY_RT_PREF"
 	ip route flush table "$TPROXY_RT_TABLE" 2>/dev/null || true
 
 	if [ -n "$CFG_FAKE6" ]; then
 		ip -6 route del "$CFG_FAKE6" dev "$CFG_TUN_DEV" 2>/dev/null || true
 	fi
-	while ip -6 rule del pref "$RT_PREF" 2>/dev/null; do :; done
+	del_ip_rules_by_pref "6" "$RT_PREF"
 	ip -6 route flush table "$RT_TABLE" 2>/dev/null || true
-	while ip -6 rule del pref "$TPROXY_RT_PREF" 2>/dev/null; do :; done
+	del_ip_rules_by_pref "6" "$TPROXY_RT_PREF"
 	ip -6 route flush table "$TPROXY_RT_TABLE" 2>/dev/null || true
 
-	npu_tun_write "enable=0 bypass_ports=none bypass_ips=none" || true
 	sync_sub_cron disable
 	return 0
 }
@@ -1911,7 +1964,7 @@ cmd_post_up() {
 	local ticks=0 lwait=0 pid="" idx="" seen_pid=0 fw_tries=0
 	log_msg "post-up: waiting for TUN interface $CFG_TUN_DEV"
 	while [ "$ticks" -lt 600 ]; do
-		pid="$(pgrep -f "$RUNTIME_DIR/config.yaml" 2>/dev/null | head -n 1 || true)"
+		pid="$(prism_core_pid)"
 		[ -n "$pid" ] && seen_pid=1
 		if [ -n "$pid" ] && [ -r "/sys/class/net/$CFG_TUN_DEV/ifindex" ]; then
 			if is_tun_dataplane_ready "$pid" "$lwait"; then
@@ -1961,7 +2014,7 @@ do_fw_heal_once() {
 	with_fw4_lock write_fw4_include_files "$eff_mode" || true
 
 	local pid=""
-	pid="$(pgrep -f "$RUNTIME_DIR/config.yaml" 2>/dev/null | head -n 1 || true)"
+	pid="$(prism_core_pid)"
 	if [ -z "$pid" ] || [ ! -d "/sys/class/net/$CFG_TUN_DEV" ]; then
 		return 0
 	fi
@@ -2021,7 +2074,7 @@ cmd_update_sub() {
 	mv -f "$tmp" "$CFG_PROFILE"
 	flush_reserved_mem
 	local reloaded=0
-	if pgrep -f "$RUNTIME_DIR/config.yaml" >/dev/null 2>&1; then
+	if prism_core_running; then
 		if /etc/init.d/prism reload >/dev/null 2>&1; then
 			reloaded=1
 		fi
@@ -2079,7 +2132,7 @@ cmd_apply_profile() {
 	rm -f "$stage_file"
 	flush_reserved_mem >/dev/null 2>&1 || true
 
-	if [ "$reload_flag" = "1" ] && pgrep -f "$RUNTIME_DIR/config.yaml" >/dev/null 2>&1; then
+	if [ "$reload_flag" = "1" ] && prism_core_running; then
 		if /etc/init.d/prism reload >/dev/null 2>&1; then
 			reloaded=1
 		fi
@@ -2645,7 +2698,7 @@ cmd_install_core() {
 	clear_last_error
 	log_msg "installed uploaded core${orig_name:+ ($orig_name)} -> $target_bin [$STAGE_CORE_VER]"
 
-	if [ "$restart_flag" = "1" ] && pgrep -f "$RUNTIME_DIR/config.yaml" >/dev/null 2>&1; then
+	if [ "$restart_flag" = "1" ] && prism_core_running; then
 		if /etc/init.d/prism restart >/dev/null 2>&1; then
 			restarted=1
 		fi
@@ -3016,7 +3069,7 @@ run_core_download_pipeline() {
 	clear_last_error
 	log_msg "downloaded core (${EFF_GH_REPO}@${GH_REL_TAG} via ${GH_REL_SOURCE}) -> $target_bin [$STAGE_CORE_VER]"
 
-	if [ "$restart_flag" = "1" ] && pgrep -f "$RUNTIME_DIR/config.yaml" >/dev/null 2>&1; then
+	if [ "$restart_flag" = "1" ] && prism_core_running; then
 		[ "$async_mode" = "1" ] && write_core_dl_status "running" "restarting" 1 "" "" "$STAGE_CORE_VER" "$target_bin" 0 0 "$dl_bytes" "$GH_REL_TAG" "$EFF_GH_REPO"
 		if /etc/init.d/prism restart >/dev/null 2>&1; then
 			restarted=1
@@ -3256,7 +3309,7 @@ cmd_diag() {
 	printf 'UCI enabled=%s mode=%s tun=%s stack=%s ctrl_port=%s override=%s\n' \
 		"$CFG_ENABLED" "$CFG_MODE" "$CFG_TUN_DEV" "$CFG_TUN_STACK" "$CFG_CTRL_PORT" "$CFG_OVERRIDE"
 	printf 'Core bin: %s\n' "$(resolve_core_bin || echo 'NOT FOUND')"
-	printf 'Core PID: %s\n' "$(pgrep -f "$RUNTIME_DIR/config.yaml" 2>/dev/null | tr '\n' ' ' || echo 'NONE')"
+	printf 'Core PID: %s\n' "$(prism_core_pids | tr '\n' ' ' || echo 'NONE')"
 	printf 'Port %s listening: %s\n' "$CFG_CTRL_PORT" "$(is_tcp_port_listening "$CFG_CTRL_PORT" && echo 'YES' || echo 'NO')"
 	printf 'Local UI index.html: %s\n' "$( [ -f "$CFG_STORAGE/ui/index.html" ] && echo 'PRESENT' || echo 'MISSING' )"
 	printf '/dev/net/tun: %s\n' "$(ls -l /dev/net/tun 2>&1 || true)"
@@ -3305,7 +3358,7 @@ cmd_diag() {
 cmd_status() {
 	load_uci_cfg
 	local running=0 pid="" core_bin="" core_ver="" core_bytes=0 npu_raw="" mem_json="{}" ctrl_up=0 ui_ok=0 last_err=""
-	pid="$(pgrep -f "$RUNTIME_DIR/config.yaml" 2>/dev/null | head -n 1 || true)"
+	pid="$(prism_core_pid)"
 	[ -n "$pid" ] && running=1
 
 	if core_bin="$(resolve_core_bin)"; then

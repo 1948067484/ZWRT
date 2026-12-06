@@ -3,8 +3,8 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-lumen
-PKG_VERSION:=1.2.0
-PKG_RELEASE:=1
+PKG_VERSION:=1.2.1
+PKG_RELEASE:=4
 PKG_LICENSE:=MIT
 
 PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-$(PKG_VERSION)
@@ -129,7 +129,7 @@ define Package/luci-app-lumen/postinst
 	fi
 	/etc/init.d/rpcd reload >/dev/null 2>&1 || /etc/init.d/rpcd restart >/dev/null 2>&1 || true
 	/etc/init.d/lumen enable >/dev/null 2>&1 || true
-	/etc/init.d/lumen reload >/dev/null 2>&1 || /etc/init.d/lumen start >/dev/null 2>&1 || true
+	/etc/init.d/lumen restart >/dev/null 2>&1 || /etc/init.d/lumen start >/dev/null 2>&1 || true
 }
 exit 0
 endef
