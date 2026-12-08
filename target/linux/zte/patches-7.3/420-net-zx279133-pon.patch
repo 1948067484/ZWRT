@@ -302,7 +302,7 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +#endif /* _UAPI_LINUX_ZTE_PON_H */
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279133-pon.c
-@@ -0,0 +1,8633 @@
+@@ -0,0 +1,8650 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE ZX279133 Native Optical PON Driver (npu-pon.ko, ABI v2.0)
@@ -5279,6 +5279,8 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +
 +	{
 +		bool is_mc = is_multicast_ether_addr(vhdr->h_dest);
++		bool matched_exact_rw = false;
++		bool has_exact_pass = false;
 +
 +		spin_lock_bh(&pon->path_lock);
 +		for (i = 0; i < pon->flow_count; i++) {
@@ -5286,19 +5288,34 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +
 +			if (f->ani_vid != ani_vid)
 +				continue;
++			if (f->vlan_act == ZTE_PON_VLAN_PASS &&
++			    f->multicast == is_mc) {
++				has_exact_pass = true;
++				continue;
++			}
 +			if (f->vlan_act == ZTE_PON_VLAN_TRANSLATE ||
 +			    f->vlan_act == ZTE_PON_VLAN_PUSH_ANI) {
 +				if (f->multicast == is_mc) {
 +					target_act = f->vlan_act;
 +					target_uni = f->uni_vid;
++					matched_exact_rw = true;
 +					break;
 +				}
-+				if (target_act == ZTE_PON_VLAN_PASS) {
++				/*
++				 * Allow a unicast WAN rewrite rule to cover
++				 * broadcast/multicast control frames (e.g. ARP/
++				 * PADO/DHCP), but never let a multicast-only
++				 * GEM rewrite rule hijack a unicast frame.
++				 */
++				if (!f->multicast &&
++				    target_act == ZTE_PON_VLAN_PASS) {
 +					target_act = f->vlan_act;
 +					target_uni = f->uni_vid;
 +				}
 +			}
 +		}
++		if (has_exact_pass && !matched_exact_rw)
++			target_act = ZTE_PON_VLAN_PASS;
 +		spin_unlock_bh(&pon->path_lock);
 +	}
 +
@@ -7972,8 +7989,8 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +	mutex_lock(&pon->eth->datapath_lock);
 +	regid_set = pon->pon_regid[0] != '\0';
 +	if (zx279133_pon_mmio_ready(pon)) {
-+		xgmac_sn_hi = readl(pon->pon_base + 0x598d0);
-+		xgmac_sn_lo = readl(pon->pon_base + 0x598d4);
++		xgmac_sn_hi = readl(pon->pon_base + 0x598d8);
++		xgmac_sn_lo = readl(pon->pon_base + 0x598dc);
 +	}
 +	len = sysfs_emit(buf,
 +			 "irq=%d\n"
