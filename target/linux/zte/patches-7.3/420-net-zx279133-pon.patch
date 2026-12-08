@@ -675,7 +675,7 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +	0xa9404000, 0x10670002, 0x000000da, 0xf20000c8,
 +	0x103f103f, 0x01000200, 0x00020001, 0x10000000,
 +	0x0000001c, 0x802dc100, 0x000000ff, 0x55555500,
-+	0x55555500, 0x00555555, 0x30000818, 0x40002000,
++	0x55555555, 0x00555555, 0x30000818, 0x40002000,
 +	0x0000000c, 0x01000000, 0x00000080, 0x00010000,
 +	0x00000000,
 +};
@@ -3580,24 +3580,23 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +			ret = 0;
 +		}
 +	} else {
-+		unsigned int max_attempts =
-+			(mode == ZTE_PON_MODE_XGPON ||
-+			 mode == ZTE_PON_MODE_GPON || from_epon) ? 2U : 1U;
++		unsigned int max_attempts = 2U;
 +
-+		keep_profile = !force && mode == ZTE_PON_MODE_XGPON &&
++		keep_profile = !force && !from_epon && mode == ZTE_PON_MODE_XGPON &&
 +			(readl(pon->pon_serdes_base + 0xd0) & BIT(0)) &&
 +			(readl(pon->topcrm_base + 0x10) & GENMASK(5, 4)) == BIT(5) &&
++			(saved_mux & GENMASK(9, 8)) == BIT(9) &&
 +			(saved_cfg0 & ~BIT(30)) == cfg0 &&
 +			readl(pon->topcrm_base + 0xc4) == cfg1 &&
 +			readl(pon->pon_serdes_base + 0x1c) == profile[0x1c / 4] &&
 +			readl(pon->pon_serdes_base + 0x20) == profile[0x20 / 4] &&
 +			readl(pon->pon_serdes_base + 0x24) == profile[0x24 / 4] &&
-+			readl(pon->pon_serdes_base + 0x94) == profile[0x94 / 4];
++			readl(pon->pon_serdes_base + 0x94) == profile[0x94 / 4] &&
++			readl(pon->pon_serdes_base + 0xa0) == profile[0xa0 / 4];
 +		pon->serdes_sequence = keep_profile ? "retained" : "primary";
 +		for (attempt = 0; !keep_profile && attempt < max_attempts;
 +		     attempt++) {
-+			bool legacy = (mode == ZTE_PON_MODE_GPON || from_epon) ?
-+				      (attempt == 1) : (attempt == 0);
++			bool legacy = (attempt == 1);
 +
 +			val = readl(pon->topcrm_base + 0x10);
 +			writel((val & ~GENMASK(5, 4)) | BIT(5), pon->topcrm_base + 0x10);
@@ -3626,8 +3625,9 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +			} else {
 +				pon->serdes_sequence = factory_gpon ?
 +					"dt-gpon-a0" :
-+					(mode == ZTE_PON_MODE_GPON ?
-+					 "oem-gpon" : "cputype8-retry");
++					(mode == ZTE_PON_MODE_GPON ? "oem-gpon" :
++					 (mode == ZTE_PON_MODE_XGSPON ?
++					  "oem-xgspon" : "oem-xgpon"));
 +				val = readl(pon->topcrm_base + 0xc4);
 +				writel(val | BIT(28), pon->topcrm_base + 0xc4);
 +				(void)readl(pon->topcrm_base + 0xc4);
@@ -3855,16 +3855,16 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +		val = readl(pon->pon_base + 0x80004);
 +		writel((val & ~0x1ffU) | 0x010U, pon->pon_base + 0x80004);
 +		writel(0x1ffU, pon->pon_base + 0x80000);
-+
-+		/* OEM np.ko serdes_unlock(): release PLL lock override bits */
-+		if (!pon->is_zx279132) {
-+			writel(readl(pon->pon_serdes_base + 0x90) & ~GENMASK(14, 13),
-+			       pon->pon_serdes_base + 0x90);
-+			writel(readl(pon->pon_serdes_base + 0x40) & ~BIT(15),
-+			       pon->pon_serdes_base + 0x40);
-+		}
 +	} else {
 +		zx279133_pon_epon_hw_init(pon, mode);
++	}
++
++	/* OEM np.ko serdes_unlock(): release PLL lock override bits */
++	if (!pon->is_zx279132) {
++		writel(readl(pon->pon_serdes_base + 0x90) & ~GENMASK(14, 13),
++		       pon->pon_serdes_base + 0x90);
++		writel(readl(pon->pon_serdes_base + 0x40) & ~BIT(15),
++		       pon->pon_serdes_base + 0x40);
 +	}
 +
 +	zx279133_np_set_pon_mode(pon->eth, mode);
