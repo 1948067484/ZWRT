@@ -73,9 +73,13 @@ return view.extend({
 			var npu = api.parseKvLine(st.npu_tun || '');
 			var hw = st.hw || {};
 			var sec = hw.sec || {};
+			var coreType = st.core_type || uci.get('prism', 'config', 'core_type') || 'mihomo';
+			var coreLabel = (coreType === 'singbox') ? 'sing-box' : 'Mihomo';
 			var ctrlPort = st.ctrl_port || uci.get('prism', 'config', 'ctrl_port') || '9090';
 			var ctrlSecret = uci.get('prism', 'config', 'ctrl_secret') || '';
-			var activeProf = uci.get('prism', 'config', 'active_profile') || '/etc/prism/profiles/default.yaml';
+			var activeProf = st.active_profile || ((coreType === 'singbox')
+				? (uci.get('prism', 'config', 'active_profile_singbox') || '/etc/prism/profiles/default.json')
+				: (uci.get('prism', 'config', 'active_profile') || '/etc/prism/profiles/default.yaml'));
 			var profShort = activeProf.replace(/^.*\//, '');
 
 			var dpBadge = (st.dataplane_mode === 'hybrid')
@@ -104,10 +108,11 @@ return view.extend({
 						st.running
 							? api.badge('success', _('运行中 (PID ') + (st.pid || '-') + ')')
 							: api.badge('danger', _('未运行')),
+						api.badge('info', coreLabel),
 						st.nft_active
 							? api.badge('success', _('FW4 规则已挂载'))
 							: api.badge('neutral', _('FW4 未激活')),
-						E('span', {}, _('核心：') + (st.core_version || _('未安装')) + _(' ｜ 配置：') + profShort)
+						E('span', {}, _('版本：') + (st.core_version || _('未安装')) + _(' ｜ 配置：') + profShort)
 					])
 				]),
 				E('tr', { 'class': 'tr' }, [
@@ -197,6 +202,12 @@ return view.extend({
 			_('开启后由系统进程守护托管运行，并按路由策略接管指定网络流量。'));
 		o.rmempty = false;
 
+		o = s.taboption('general', form.ListValue, 'core_type', _('转发引擎内核'),
+			_('支持在 Mihomo 与轻量化定制 sing-box 引擎间无缝热切换，共享同一套 nftables 防火墙、黑白名单 ACL 与 NPU / SEC 硬件加速链路。'));
+		o.value('mihomo', _('Mihomo 内核（YAML 配置，完整策略组生态）'));
+		o.value('singbox', _('sing-box 内核（JSON 配置，超低内存精简引擎）'));
+		o.default = 'mihomo';
+
 		o = s.taboption('general', form.ListValue, 'mode', _('路由运行模式'));
 		o.value('rule', _('规则路由 (Rule — 按策略与区域规则判定)'));
 		o.value('global', _('全局转发 (Global — 全部受管流量走默认出站组)'));
@@ -239,7 +250,8 @@ return view.extend({
 		o.datatype = 'network';
 		o.default = 'prism0';
 
-		o = s.taboption('advanced', form.ListValue, 'tun_stack', _('协议栈实现'));
+		o = s.taboption('advanced', form.ListValue, 'tun_stack', _('协议栈实现'),
+			_('使用无 gVisor 裁剪版 sing-box 二进制时，系统将自动采用零额外内存开销的 System 内核原生栈。'));
 		o.value('system', _('System 内核原生栈 (推荐)'));
 		o.value('mixed', _('Mixed 混合协议栈'));
 		o.value('gvisor', _('gVisor 用户态协议栈'));

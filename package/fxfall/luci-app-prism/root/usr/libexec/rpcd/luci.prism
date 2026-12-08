@@ -32,8 +32,18 @@ CTL="/usr/libexec/prism/prism-ctl"
 MEM="/usr/libexec/prism/prism-mem"
 
 safe_profile_path() {
-	local p="$1"
-	[ -n "$p" ] || p="$(uci -q get prism.config.active_profile || echo '/etc/prism/profiles/default.yaml')"
+	local p="$1" ctype
+	if [ -z "$p" ]; then
+		ctype="$(uci -q get prism.config.core_type || echo 'mihomo')"
+		case "$ctype" in
+			singbox|sing-box)
+				p="$(uci -q get prism.config.active_profile_singbox || echo '/etc/prism/profiles/default.json')"
+				;;
+			*)
+				p="$(uci -q get prism.config.active_profile || echo '/etc/prism/profiles/default.yaml')"
+				;;
+		esac
+	fi
 	case "$p" in
 		''|*..*|*/|*[\'\"\\\$\`\;\&\|\<\>[[:space:]]]*) return 1 ;;
 		/etc/prism/*) printf '%s\n' "$p"; return 0 ;;
@@ -112,7 +122,8 @@ case "$1" in
 						;;
 					wipe_fakeip)
 						[ -x "$MEM" ] && "$MEM" wipe fake >/dev/null 2>&1 || true
-						rm -f /var/run/prism/cache.db /etc/prism/store/cache.db
+						rm -f /var/run/prism/cache.db /etc/prism/store/cache.db \
+							/var/run/prism/cache-singbox.db /etc/prism/store/cache-singbox.db
 						printf '{"ok":true,"action":"wipe_fakeip"}\n'
 						;;
 					update_sub)
@@ -313,7 +324,7 @@ case "$1" in
 				json_cleanup
 				case "$n" in ''|*[!0-9]*) n=120 ;; esac
 				[ "$n" -gt 400 ] && n=400
-				out="$(logread 2>/dev/null | grep -Ei 'prism|mihomo|npu_tun|sec|tun:' | tail -n "$n" || true)"
+				out="$(logread 2>/dev/null | grep -Ei 'prism|mihomo|sing-box|zxsec|npu_tun|sec|tun:' | tail -n "$n" || true)"
 				if [ -z "$out" ] && [ -s /var/run/prism/prism.log ]; then
 					out="$(tail -n "$n" /var/run/prism/prism.log 2>/dev/null || true)"
 				fi

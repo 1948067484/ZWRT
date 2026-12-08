@@ -28,6 +28,17 @@ return view.extend({
 		var logPollBusy = false;
 		var m = null;
 
+		var getActiveCoreType = function(st) {
+			return (st && st.core_type) || uci.get('prism', 'config', 'core_type') || 'mihomo';
+		};
+
+		var getActiveRepo = function() {
+			var ct = uci.get('prism', 'config', 'core_type') || latestSt.core_type || 'mihomo';
+			if (ct === 'singbox')
+				return uci.get('prism', 'config', 'singbox_github_repo') || 'SagerNet/sing-box';
+			return uci.get('prism', 'config', 'github_repo') || 'v62p7w24s9-pixel/mihomo-zte';
+		};
+
 		var coreFileInput = E('input', {
 			'type': 'file',
 			'accept': '.gz,.tgz,.zip,.bin,*',
@@ -105,7 +116,7 @@ return view.extend({
 			var file = ev.target.files && ev.target.files[0];
 			if (!file)
 				return;
-			api.showBusyModal(_('正在上传核心组件'), _('正在上传 ') + file.name + _(' 并执行架构与可执行自检…'));
+			api.showBusyModal(_('正在上传核心组件'), _('正在上传 ') + file.name + _(' 并执行架构与引擎类型可执行自检…'));
 			var data = new FormData();
 			data.append('sessionid', rpc.getSessionID());
 			data.append('filename', '/tmp/prism_core_upload.bin');
@@ -125,7 +136,7 @@ return view.extend({
 						ok,
 						ok
 							? (_('当前核心版本：') + (inst.full_version || inst.version || (stNow && stNow.core_version) || _('已就绪')))
-							: ((inst && inst.error) || _('请确认上传了匹配 arm64 (aarch64) 架构的二进制或压缩包。'))
+							: ((inst && inst.error) || _('请确认上传了匹配当前引擎类型与 arm64 (aarch64) 架构的二进制或压缩包。'))
 					);
 				});
 			}).catch(function(err) {
@@ -139,18 +150,23 @@ return view.extend({
 			var seddr = hw.seddr || {};
 			var fakeSlot = seddr.fake || {};
 			var vaultSlot = seddr.vault || {};
+			var coreType = getActiveCoreType(st);
+			var isSingbox = (coreType === 'singbox');
+			var coreLabel = isSingbox ? 'sing-box' : 'Mihomo';
+			var defBin = isSingbox ? '/etc/prism/core/sing-box' : '/etc/prism/core/mihomo';
 
 			return E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, _('组件与硬件存储状态')),
 				coreFileInput,
 				E('table', { 'class': 'table' }, [
 					E('tr', { 'class': 'tr' }, [
-						E('td', { 'class': 'td left', 'width': '22%' }, E('strong', {}, _('转发核心二进制'))),
+						E('td', { 'class': 'td left', 'width': '22%' }, E('strong', {}, _('当前激活引擎二进制'))),
 						E('td', { 'class': 'td left' }, [
+							api.badge('info', coreLabel),
 							st.core_version
 								? api.badge('success', st.core_version)
-								: api.badge('warning', _('尚未安装核心')),
-							E('span', {}, (st.core_bin || '/etc/prism/core/mihomo') +
+								: api.badge('warning', _('尚未安装 ') + coreLabel + _(' 核心')),
+							E('span', {}, (st.core_bin || defBin) +
 								(st.core_bytes ? (_('（') + api.formatBytes(st.core_bytes) + _('）')) : ''))
 						])
 					]),
@@ -160,7 +176,7 @@ return view.extend({
 							st.ui_installed
 								? api.badge('success', _('已安装 (') + (st.ui_type || 'metacubexd') + ')')
 								: api.badge('neutral', _('未安装静态面板')),
-							E('span', {}, _('目录：/etc/prism/ui'))
+							E('span', {}, _('目录：/etc/prism/ui（Mihomo 与 sing-box 共用 Clash API 面板）'))
 						])
 					]),
 					E('tr', { 'class': 'tr' }, [
@@ -170,7 +186,7 @@ return view.extend({
 							api.badge(fakeSlot.crc_ok ? 'info' : 'neutral',
 								_('映射缓存：') + api.formatBytes(fakeSlot.stored_bytes || 0)),
 							api.badge(vaultSlot.crc_ok ? 'info' : 'neutral',
-								_('核心与配置归档：') + api.formatBytes(vaultSlot.stored_bytes || 0))
+								_('双核配置归档：') + api.formatBytes(vaultSlot.stored_bytes || 0))
 						] : [
 							api.badge('neutral', _('当前机型未启用独立预留内存段'))
 						])
@@ -185,7 +201,7 @@ return view.extend({
 									api.showBusyModal(_('检测核心版本'), _('正在保存源配置并查询远端最新发布信息…'));
 									api.savePendingFormToUci(m).then(function() {
 										return api.checkUpdate(
-											uci.get('prism', 'config', 'github_repo') || 'v62p7w24s9-pixel/mihomo-zte',
+											getActiveRepo(),
 											uci.get('prism', 'config', 'github_channel') || 'stable',
 											uci.get('prism', 'config', 'github_proxy') || ''
 										);
@@ -214,7 +230,7 @@ return view.extend({
 									api.savePendingFormToUci(m).then(function() {
 										return api.downloadCoreStart(
 											true,
-											uci.get('prism', 'config', 'github_repo') || 'v62p7w24s9-pixel/mihomo-zte',
+											getActiveRepo(),
 											uci.get('prism', 'config', 'github_channel') || 'stable',
 											uci.get('prism', 'config', 'github_proxy') || ''
 										);
@@ -228,7 +244,7 @@ return view.extend({
 										api.showResultModal(_('启动下载异常'), false, String(err && err.message || err));
 									});
 								}
-							}, _('在线下载核心')),
+							}, _('在线下载当前核心')),
 							E('button', {
 								'class': 'btn cbi-button cbi-button-neutral',
 								'click': function(ev) {
@@ -273,7 +289,7 @@ return view.extend({
 											api.showResultModal(
 												ok ? _('内存快照已同步') : _('内存同步失败'),
 												ok,
-												ok ? _('保留物理内存中的映射缓存与配置归档已完成刷新。') : ((r && r.error) || _('写入保留内存未成功。'))
+												ok ? _('保留物理内存中的映射缓存与双核配置归档已完成刷新。') : ((r && r.error) || _('写入保留内存未成功。'))
 											);
 										});
 									}).catch(function(err) {
@@ -287,7 +303,7 @@ return view.extend({
 									ev.preventDefault();
 									api.showConfirmModal(
 										_('清空虚拟映射缓存'),
-										_('确认清空全部 Fake-IP 域名映射缓存并擦除对应预留内存槽位吗？'),
+										_('确认清空 Mihomo 与 sing-box 的 Fake-IP 域名映射缓存并擦除对应预留内存槽位吗？'),
 										_('确认清空'),
 										function() {
 											api.showBusyModal(_('正在清理缓存'), _('正在清理域名映射表并重置预留内存槽…'));
@@ -328,7 +344,7 @@ return view.extend({
 		}, 10);
 
 		m = new form.Map('prism', _('运行诊断与组件维护'),
-			_('提供核心与面板生命周期维护、实时运行日志检索及内核数据面完整链路自检报告。'));
+			_('提供 Mihomo / sing-box 双核与面板生命周期维护、实时运行日志检索及内核数据面完整链路自检报告。'));
 
 		var s = m.section(form.NamedSection, 'config', 'main', _('组件路径与下载源参数'));
 		s.addremove = false;
@@ -337,12 +353,16 @@ return view.extend({
 		var o;
 
 		o = s.option(form.ListValue, 'core_mode', _('核心管理模式'));
-		o.value('github', _('远端仓库托管 (/etc/prism/core/mihomo)'));
+		o.value('github', _('远端仓库托管 (/etc/prism/core/)'));
 		o.value('custom', _('自定义外部二进制路径'));
 		o.default = 'github';
 
-		o = s.option(form.Value, 'core_path', _('自定义核心路径'));
+		o = s.option(form.Value, 'core_path', _('Mihomo 核心路径'));
 		o.default = '/etc/prism/core/mihomo';
+		o.depends('core_mode', 'custom');
+
+		o = s.option(form.Value, 'singbox_core_path', _('sing-box 核心路径'));
+		o.default = '/etc/prism/core/sing-box';
 		o.depends('core_mode', 'custom');
 
 		o = s.option(form.ListValue, 'ui_type', _('外部控制面板样式'));
@@ -350,11 +370,17 @@ return view.extend({
 		o.value('zashboard', 'Zashboard (高密度监控视图)');
 		o.default = 'metacubexd';
 
-		o = s.option(form.Value, 'github_repo', _('核心上游仓库标识'),
-			_('支持选择硬件加密适配构建源或上游标准源，也可输入自定义 owner/repo。'));
+		o = s.option(form.Value, 'github_repo', _('Mihomo 上游仓库标识'),
+			_('当激活 Mihomo 内核时用于在线检查与下载。'));
 		o.default = 'v62p7w24s9-pixel/mihomo-zte';
-		o.value('v62p7w24s9-pixel/mihomo-zte', 'v62p7w24s9-pixel/mihomo-zte（硬件加速适配源，默认）');
+		o.value('v62p7w24s9-pixel/mihomo-zte', 'v62p7w24s9-pixel/mihomo-zte（BTTL SEC 硬件加速适配源，默认）');
 		o.value('MetaCubeX/mihomo', 'MetaCubeX/mihomo（官方标准源）');
+
+		o = s.option(form.Value, 'singbox_github_repo', _('sing-box 上游仓库标识'),
+			_('当激活 sing-box 内核时用于在线检查与下载，也可直接使用上方“上传本地核心”安装定制编译版 sing-box-linux-arm64-zte。'));
+		o.default = 'SagerNet/sing-box';
+		o.value('v62p7w24s9-pixel/sing-box-zte', 'v62p7w24s9-pixel/sing-box-zte（BTTL SEC 硬件加速轻量化适配源）');
+		o.value('SagerNet/sing-box', 'SagerNet/sing-box（官方标准源，默认）');
 
 		o = s.option(form.ListValue, 'github_channel', _('核心发布通道'));
 		o.value('stable', _('稳定正式版 (Stable)'));

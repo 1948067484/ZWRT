@@ -129,6 +129,16 @@ var GEOSITE_PRESETS = [
 	[ mkUrl('https', [ 'github', 'com' ], '/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat'), 'MetaCubeX geosite.dat（GitHub 原源）' ]
 ];
 
+var SRS_GEOIP_PRESETS = [
+	[ mkUrl('https', [ 'testingcf', 'jsdelivr', 'net' ], '/gh/SagerNet/sing-geoip@rule-set/geoip-cn.srs'), 'SagerNet geoip-cn.srs（sing-box 二进制 IP 规则集，CDN）' ],
+	[ mkUrl('https', [ 'raw', 'githubusercontent', 'com' ], '/SagerNet/sing-geoip/rule-set/geoip-cn.srs'), 'SagerNet geoip-cn.srs（GitHub Raw 原源）' ]
+];
+
+var SRS_GEOSITE_PRESETS = [
+	[ mkUrl('https', [ 'testingcf', 'jsdelivr', 'net' ], '/gh/SagerNet/sing-geosite@rule-set/geosite-cn.srs'), 'SagerNet geosite-cn.srs（sing-box 二进制域名规则集，CDN）' ],
+	[ mkUrl('https', [ 'raw', 'githubusercontent', 'com' ], '/SagerNet/sing-geosite/rule-set/geosite-cn.srs'), 'SagerNet geosite-cn.srs（GitHub Raw 原源）' ]
+];
+
 var CHN4_PRESETS = [
 	[ mkUrl('https', [ 'testingcf', 'jsdelivr', 'net' ], '/gh/mayaxcn/china-ip-list@master/chnroute.txt'), 'mayaxcn IPv4 聚合路由表（默认 CDN）' ],
 	[ mkUrl('https', [ 'raw', 'githubusercontent', 'com' ], '/mayaxcn/china-ip-list/master/chnroute.txt'), 'mayaxcn IPv4 聚合路由表（GitHub Raw）' ]
@@ -373,6 +383,8 @@ function validateAclCidrToken(raw, scope) {
 return baseclass.extend({
 	GEOIP_PRESETS: GEOIP_PRESETS,
 	GEOSITE_PRESETS: GEOSITE_PRESETS,
+	SRS_GEOIP_PRESETS: SRS_GEOIP_PRESETS,
+	SRS_GEOSITE_PRESETS: SRS_GEOSITE_PRESETS,
 	CHN4_PRESETS: CHN4_PRESETS,
 	CHN6_PRESETS: CHN6_PRESETS,
 	status: callStatus,

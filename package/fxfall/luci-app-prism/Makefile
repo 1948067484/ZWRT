@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-prism
 PKG_VERSION:=2.0.0
-PKG_RELEASE:=6
+PKG_RELEASE:=7
 PKG_LICENSE:=MIT
 
 PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-$(PKG_VERSION)
@@ -14,15 +14,15 @@ define Package/luci-app-prism
   CATEGORY:=LuCI
   SUBMENU:=3. Applications
   TITLE:=LuCI Smart Policy Routing & NPU Bridge (Prism)
-  DEPENDS:=+luci-base +rpcd +TARGET_zte:kmod-npu-tun +!TARGET_zte:kmod-tun +kmod-nft-core +kmod-nft-tproxy +kmod-nft-socket +nftables-json +ip-full +ca-bundle +uclient-fetch
+  DEPENDS:=+luci-base +rpcd +ucode +TARGET_zte:kmod-npu-tun +!TARGET_zte:kmod-tun +kmod-nft-core +kmod-nft-tproxy +kmod-nft-socket +nftables-json +ip-full +ca-bundle +uclient-fetch
   DEFAULT:=n
 endef
 
 define Package/luci-app-prism/description
-  LuCI 25.12 native policy routing and hardware-offload bridge controller with
-  profile management, customizable slim geodata & regional CIDR direct sets,
-  LAN/WAN IPv4/IPv6 blacklist & whitelist access control, reserved-RAM state
-  persistence, and NPU direct-TUN & SEC crypto telemetry.
+  LuCI 25.12 native dual-core (Mihomo + sing-box) policy routing and hardware-offload
+  bridge controller with profile management, ucode JSON/YAML synthesis, customizable
+  slim geodata & regional CIDR direct sets, LAN/WAN IPv4/IPv6 blacklist & whitelist
+  access control, reserved-RAM state persistence, and NPU direct-TUN & SEC telemetry.
 endef
 
 define Package/luci-app-prism/conffiles
@@ -45,6 +45,7 @@ define Package/luci-app-prism/install
 	$(INSTALL_DIR) $(1)/usr/libexec/prism
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/prism-mem $(1)/usr/libexec/prism/prism-mem
 	$(INSTALL_BIN) ./root/usr/libexec/prism/prism-ctl $(1)/usr/libexec/prism/prism-ctl
+	$(INSTALL_BIN) ./root/usr/libexec/prism/prism-json.uc $(1)/usr/libexec/prism/prism-json.uc
 	$(INSTALL_BIN) ./root/usr/libexec/prism/fw4-include.sh $(1)/usr/libexec/prism/fw4-include.sh
 
 	$(INSTALL_DIR) $(1)/etc/config

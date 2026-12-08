@@ -56,18 +56,101 @@ return view.extend({
 
 		var renderGeoTable = function(st) {
 			st = st || {};
+			var coreType = st.core_type || uci.get('prism', 'config', 'core_type') || 'mihomo';
+			var isSingbox = (coreType === 'singbox');
 			var hasGeoIp = !!(st.geodata_mmdb || st.geodata_geoip);
 			var hasGeoSite = !!st.geodata_geosite;
+			var hasSrsIp = !!st.srs_geoip;
+			var hasSrsSite = !!st.srs_geosite;
 			var v4Cnt = Number(st.cn_v4_count || 0);
 			var v6Cnt = Number(st.cn_v6_count || 0);
 			var dpMode = st.dport_mode || uci.get('prism', 'config', 'dport_mode') || 'all';
+
+			var syncBtns = [];
+			if (isSingbox) {
+				syncBtns.push(E('button', {
+					'class': 'btn cbi-button cbi-button-action',
+					'click': function(ev) {
+						ev.preventDefault();
+						runGeoUpdate(
+							'update_geodata',
+							'srs',
+							_('更新 sing-box 规则集'),
+							_('正在同步 geoip-cn.srs 与 geosite-cn.srs 二进制规则集…'),
+							function(r, sNow) {
+								return _('sing-box 二进制规则集已就绪（当前地理库与规则集总占用 ') +
+									api.formatBytes(sNow.geodata_bytes || 0) + _('）。');
+							}
+						);
+					}
+				}, _('更新 sing-box 规则集 (.srs)')));
+			} else {
+				syncBtns.push(E('button', {
+					'class': 'btn cbi-button cbi-button-action',
+					'click': function(ev) {
+						ev.preventDefault();
+						runGeoUpdate(
+							'update_geodata',
+							'',
+							_('更新精简地理库'),
+							_('正在自动保存下方自定义地址并拉取精简 GeoIP 数据库…'),
+							function(r, sNow) {
+								return _('精简地理库已就绪（') + (r.geoip_file || 'geoip.metadb') +
+									_('，当前总占用 ') + api.formatBytes(sNow.geodata_bytes || r.geoip_bytes || 0) + _('）。');
+							}
+						);
+					}
+				}, _('更新精简 GeoIP 库')));
+				syncBtns.push(E('button', {
+					'class': 'btn cbi-button cbi-button-neutral',
+					'click': function(ev) {
+						ev.preventDefault();
+						runGeoUpdate(
+							'update_geodata',
+							'all',
+							_('更新全量地理库'),
+							_('正在同步 GeoIP 与 GeoSite 域名数据库，请稍候…'),
+							function(r, sNow) {
+								return _('已同步更新：') + (r.updated || 'geoip + geosite') +
+									_('（当前地理库占用 ') + api.formatBytes(sNow.geodata_bytes || 0) + _('）。');
+							}
+						);
+					}
+				}, _('更新 GeoIP + GeoSite')));
+			}
+
+			syncBtns.push(E('button', {
+				'class': 'btn cbi-button cbi-button-reload',
+				'click': function(ev) {
+					ev.preventDefault();
+					runGeoUpdate(
+						'update_chnroute',
+						'both',
+						_('更新区域地址表'),
+						_('正在拉取区域 IPv4 与 IPv6 聚合路由表并热刷新内核集合…'),
+						function(r, sNow) {
+							return _('区域地址表更新完成：IPv4 共 ') + (r.v4_count || sNow.cn_v4_count || 0) +
+								_(' 条，IPv6 共 ') + (r.v6_count || sNow.cn_v6_count || 0) + _(' 条。');
+						}
+					);
+				}
+			}, _('更新区域 IPv4 / IPv6 地址表')));
 
 			return E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, _('地理数据库与区域路由表状态')),
 				E('table', { 'class': 'table' }, [
 					E('tr', { 'class': 'tr' }, [
-						E('td', { 'class': 'td left', 'width': '22%' }, E('strong', {}, _('精简地理库状态'))),
-						E('td', { 'class': 'td left' }, [
+						E('td', { 'class': 'td left', 'width': '22%' }, E('strong', {},
+							isSingbox ? _('规则集状态 (.srs)') : _('精简地理库状态'))),
+						E('td', { 'class': 'td left' }, isSingbox ? [
+							hasSrsIp
+								? api.badge('success', 'geoip-cn.srs')
+								: api.badge('neutral', _('geoip-cn.srs 按需远程缓存')),
+							hasSrsSite
+								? api.badge('success', 'geosite-cn.srs')
+								: api.badge('neutral', _('geosite-cn.srs 按需远程缓存')),
+							E('span', {}, _('本地持久化占用：') + api.formatBytes(st.geodata_bytes || 0))
+						] : [
 							hasGeoIp
 								? api.badge('success', st.geodata_mmdb ? 'GeoIP (MetaDB/MMDB)' : 'GeoIP (DAT)')
 								: api.badge('warning', _('GeoIP 未就绪')),
@@ -87,56 +170,7 @@ return view.extend({
 					]),
 					E('tr', { 'class': 'tr' }, [
 						E('td', { 'class': 'td left' }, E('strong', {}, _('立即同步更新'))),
-						E('td', { 'class': 'td left' }, E('div', { 'style': 'display:flex;flex-wrap:wrap;gap:6px;align-items:center;' }, [
-							E('button', {
-								'class': 'btn cbi-button cbi-button-action',
-								'click': function(ev) {
-									ev.preventDefault();
-									runGeoUpdate(
-										'update_geodata',
-										'',
-										_('更新精简地理库'),
-										_('正在自动保存下方自定义地址并拉取精简 GeoIP 数据库…'),
-										function(r, sNow) {
-											return _('精简地理库已就绪（') + (r.geoip_file || 'geoip.metadb') +
-												_('，当前总占用 ') + api.formatBytes(sNow.geodata_bytes || r.geoip_bytes || 0) + _('）。');
-										}
-									);
-								}
-							}, _('更新精简 GeoIP 库')),
-							E('button', {
-								'class': 'btn cbi-button cbi-button-neutral',
-								'click': function(ev) {
-									ev.preventDefault();
-									runGeoUpdate(
-										'update_geodata',
-										'all',
-										_('更新全量地理库'),
-										_('正在同步 GeoIP 与 GeoSite 域名数据库，请稍候…'),
-										function(r, sNow) {
-											return _('已同步更新：') + (r.updated || 'geoip + geosite') +
-												_('（当前地理库占用 ') + api.formatBytes(sNow.geodata_bytes || 0) + _('）。');
-										}
-									);
-								}
-							}, _('更新 GeoIP + GeoSite')),
-							E('button', {
-								'class': 'btn cbi-button cbi-button-reload',
-								'click': function(ev) {
-									ev.preventDefault();
-									runGeoUpdate(
-										'update_chnroute',
-										'both',
-										_('更新区域地址表'),
-										_('正在拉取区域 IPv4 与 IPv6 聚合路由表并热刷新内核集合…'),
-										function(r, sNow) {
-											return _('区域地址表更新完成：IPv4 共 ') + (r.v4_count || sNow.cn_v4_count || 0) +
-												_(' 条，IPv6 共 ') + (r.v6_count || sNow.cn_v6_count || 0) + _(' 条。');
-										}
-									);
-								}
-							}, _('更新区域 IPv4 / IPv6 地址表'))
-						]))
+						E('td', { 'class': 'td left' }, E('div', { 'style': 'display:flex;flex-wrap:wrap;gap:6px;align-items:center;' }, syncBtns))
 					])
 				])
 			]);
@@ -145,7 +179,7 @@ return view.extend({
 		dom.content(geoTableWrap, renderGeoTable(latestSt));
 
 		m = new form.Map('prism', _('路由与地理库设置'),
-			_('配置区域地址内核直连、目标端口策略、自定义精简地理库地址源及分层 DNS 解析参数。'));
+			_('配置区域地址内核直连、目标端口策略、自定义精简地理库 / .srs 规则集地址源及分层 DNS 解析参数。'));
 
 		var s = m.section(form.NamedSection, 'config', 'main', _('策略与数据源配置'));
 		s.addremove = false;
@@ -158,8 +192,8 @@ return view.extend({
 		var o;
 
 		/* Tab 1: Geodata & Custom URLs */
-		o = s.taboption('geodata', form.Value, 'geoip_url', _('GeoIP 精简库下载地址'),
-			_('可直接选择预设精简源，或自行填写任意 HTTP/HTTPS 地址（支持 .metadb / .mmdb / .dat，自动识别格式并启用低内存加载器；留空默认使用内置精简源）。'));
+		o = s.taboption('geodata', form.Value, 'geoip_url', _('GeoIP 精简库地址 (Mihomo)'),
+			_('供 Mihomo 内核使用（支持 .metadb / .mmdb / .dat，自动启用低内存加载器；留空使用内置精简源）。'));
 		o.optional = true;
 		api.GEOIP_PRESETS.forEach(function(pair) {
 			o.value(pair[0], pair[1]);
@@ -167,8 +201,8 @@ return view.extend({
 		o.placeholder = _('留空使用默认精简源，或填写自定义 HTTP/HTTPS 地址');
 		o.validate = api.validateHttpUrlOpt;
 
-		o = s.taboption('geodata', form.Value, 'geosite_url', _('GeoSite 规则库下载地址'),
-			_('当规则中使用 GEOSITE 域名集时按需下载；支持选择预设或自行填写自定义地址。'));
+		o = s.taboption('geodata', form.Value, 'geosite_url', _('GeoSite 规则库地址 (Mihomo)'),
+			_('供 Mihomo 内核在规则引用 GEOSITE 时按需下载；留空使用默认源。'));
 		o.optional = true;
 		api.GEOSITE_PRESETS.forEach(function(pair) {
 			o.value(pair[0], pair[1]);
@@ -176,8 +210,26 @@ return view.extend({
 		o.placeholder = _('留空使用默认源，或填写自定义 geosite.dat 地址');
 		o.validate = api.validateHttpUrlOpt;
 
+		o = s.taboption('geodata', form.Value, 'srs_geoip_url', _('GeoIP 规则集地址 (sing-box .srs)'),
+			_('供 sing-box 内核加载 geoip-cn.srs 精简二进制规则集；已下载至本地时自动切换为本地文件零流量加载。'));
+		o.optional = true;
+		api.SRS_GEOIP_PRESETS.forEach(function(pair) {
+			o.value(pair[0], pair[1]);
+		});
+		o.placeholder = _('留空使用默认 SagerNet geoip-cn.srs 源');
+		o.validate = api.validateHttpUrlOpt;
+
+		o = s.taboption('geodata', form.Value, 'srs_geosite_url', _('GeoSite 规则集地址 (sing-box .srs)'),
+			_('供 sing-box 内核加载 geosite-cn.srs 精简二进制域名集；已下载至本地时自动切换为本地文件加载。'));
+		o.optional = true;
+		api.SRS_GEOSITE_PRESETS.forEach(function(pair) {
+			o.value(pair[0], pair[1]);
+		});
+		o.placeholder = _('留空使用默认 SagerNet geosite-cn.srs 源');
+		o.validate = api.validateHttpUrlOpt;
+
 		o = s.taboption('geodata', form.Value, 'chnroute_url', _('区域 IPv4 路由表下载地址'),
-			_('用于生成内核 nftables 区域直连集合，命中流量保持硬件快转直通；留空使用默认聚合源。'));
+			_('双核共用：用于生成内核 nftables 区域直连集合，命中流量保持硬件快转直通；留空使用默认聚合源。'));
 		o.optional = true;
 		api.CHN4_PRESETS.forEach(function(pair) {
 			o.value(pair[0], pair[1]);
@@ -186,7 +238,7 @@ return view.extend({
 		o.validate = api.validateHttpUrlOpt;
 
 		o = s.taboption('geodata', form.Value, 'chnroute6_url', _('区域 IPv6 前缀表下载地址'),
-			_('用于生成 IPv6 区域直连集合；支持自定义聚合 CIDR 文本源。'));
+			_('双核共用：用于生成 IPv6 区域直连集合；支持自定义聚合 CIDR 文本源。'));
 		o.optional = true;
 		api.CHN6_PRESETS.forEach(function(pair) {
 			o.value(pair[0], pair[1]);
@@ -194,13 +246,13 @@ return view.extend({
 		o.placeholder = _('留空使用默认源，或填写自定义 IPv6 CIDR 列表地址');
 		o.validate = api.validateHttpUrlOpt;
 
-		o = s.taboption('geodata', form.Flag, 'geo_auto_update', _('每日自动更新精简地理库'),
-			_('开启后按“配置文件”页设定的凌晨整点自动拉取最新精简地理数据库。'));
+		o = s.taboption('geodata', form.Flag, 'geo_auto_update', _('每日自动更新精简地理库 / 规则集'),
+			_('开启后按“配置文件”页设定的凌晨整点自动更新当前激活引擎所需的地理库或 .srs 规则集。'));
 		o.default = '0';
 
 		/* Tab 2: Traffic & Destination Port Policy */
 		o = s.taboption('route', form.Flag, 'override_enable', _('启用配置参数覆写'),
-			_('开启后由本插件统一合成端口、虚拟接口、嗅探及 DNS 参数；关闭则完全按原始 YAML 运行。'));
+			_('开启后由本插件统一合成端口、虚拟接口、嗅探及 DNS 参数；关闭则完全按原始 YAML / JSON 运行。'));
 		o.default = '1';
 
 		o = s.taboption('route', form.Flag, 'bypass_cn', _('启用区域 IP 内核直连优化'),
@@ -235,7 +287,7 @@ return view.extend({
 		o.depends('override_enable', '1');
 
 		o = s.taboption('route', form.DynamicList, 'custom_rules', _('自定义高优先级路由规则'),
-			_('按标准 TYPE,VALUE,POLICY 格式注入至规则集顶部（如按域名后缀或进程标识指定策略）。'));
+			_('按标准 TYPE,VALUE,POLICY 格式注入至规则集顶部（sing-box 模式下由 ucode 自动转译为原生 route rule）。'));
 		o.placeholder = 'DOMAIN-SUFFIX,internal.lan,DIRECT';
 		o.depends('override_enable', '1');
 
