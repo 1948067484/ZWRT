@@ -7989,8 +7989,8 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +	mutex_lock(&pon->eth->datapath_lock);
 +	regid_set = pon->pon_regid[0] != '\0';
 +	if (zx279133_pon_mmio_ready(pon)) {
-+		xgmac_sn_hi = readl(pon->pon_base + 0x598d0);
-+		xgmac_sn_lo = readl(pon->pon_base + 0x598d4);
++		xgmac_sn_hi = readl(pon->pon_base + 0x598d8);
++		xgmac_sn_lo = readl(pon->pon_base + 0x598dc);
 +	}
 +	len = sysfs_emit(buf,
 +			 "irq=%d\n"
