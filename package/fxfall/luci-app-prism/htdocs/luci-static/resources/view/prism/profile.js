@@ -345,16 +345,16 @@ return view.extend({
 							ev.preventDefault();
 							var target = getSelectedProfilePath();
 							var content = editorArea ? editorArea.value : '';
+							if (!content || !content.trim()) {
+								api.showResultModal(_('内容为空'), false,
+									_('编辑器内容为空，请先输入或读取有效的 ') + fmtLabel + _(' 配置后再执行语法校验。'));
+								return;
+							}
 							api.showBusyModal(_('正在执行语法校验'),
 								isSingbox
-									? _('正在暂存并调用 ucode + sing-box check 校验合成配置…')
-									: _('正在暂存并调用 Mihomo -t 校验合成配置…'));
-							Promise.resolve(content && content.trim()
-								? api.stageAndSaveProfileText(target, content, false)
-								: null
-							).then(function() {
-								return api.validateProfile(target);
-							}).then(function(res) {
+									? _('正在隔离沙箱中调用 ucode + sing-box check 预校验合成配置（不覆盖当前生产文件）…')
+									: _('正在隔离沙箱中调用 Mihomo -t 预校验合成配置（不覆盖当前生产文件）…'));
+							api.stageAndValidateProfileText(target, content).then(function(res) {
 								var ok = !!(res && res.ok);
 								var detail = (res && (res.message || res.output || res.error)) ||
 									(ok ? _('配置文件语法与覆写合成校验通过。') : _('校验未通过，请检查节点参数或规则格式。'));

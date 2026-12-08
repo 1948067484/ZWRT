@@ -72,12 +72,23 @@ prism_filter_conffiles() {
 	sb_core_path="${sb_core_path:-${storage_dir}/core/sing-box}"
 	sb_core_path="/${sb_core_path#/}"
 
-	local p_item
+	local p_item c_item
 	for p_item in "$active_profile" "$sb_profile"; do
 		if [ -n "$p_item" ]; then
 			p_item="/${p_item#/}"
 			if [ -f "${root_pfx}${p_item}" ] || [ -L "${root_pfx}${p_item}" ]; then
 				printf '%s\n' "$p_item" >> "$conffiles"
+			fi
+		fi
+	done
+	for c_item in "$core_path" "$sb_core_path"; do
+		if [ -n "$c_item" ]; then
+			c_item="/${c_item#/}"
+			case "$c_item" in
+				/tmp/*|/var/*) continue ;;
+			esac
+			if [ -f "${root_pfx}${c_item}" ] || [ -L "${root_pfx}${c_item}" ]; then
+				printf '%s\n' "$c_item" >> "$conffiles"
 			fi
 		fi
 	done

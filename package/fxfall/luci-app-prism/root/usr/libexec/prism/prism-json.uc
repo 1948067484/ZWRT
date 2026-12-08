@@ -76,15 +76,25 @@ function parse_host_port(addr, default_port) {
 	return { host: host, port: port };
 }
 
-function parse_dns_server_url(raw_spec, tag, detour_tag, resolver_tag) {
+function parse_dns_server_url(raw_spec, tag, detour_tag, resolver_tag, tag_map_lc, direct_tags) {
 	let s = trim_str(raw_spec);
 	if (s == '')
 		return null;
 
-	// Strip optional Mihomo "#OUTBOUND" suffix if user shared cn_dns/proxy_dns entries
+	let eff_detour = detour_tag || '';
+	// Honor optional Mihomo "#OUTBOUND" / "#DIRECT" suffix if shared across cn_dns/proxy_dns
 	let hash_idx = index(s, '#');
-	if (hash_idx > 0)
-		s = substr(s, 0, hash_idx);
+	if (hash_idx > 0) {
+		let suffix = trim_str(substr(s, hash_idx + 1));
+		s = trim_str(substr(s, 0, hash_idx));
+		if (suffix != '') {
+			let slc = lc(suffix);
+			if (slc == 'direct')
+				eff_detour = '';
+			else if (type(tag_map_lc) == 'object' && exists(tag_map_lc, slc))
+				eff_detour = tag_map_lc[slc];
+		}
+	}
 
 	if (s == 'local' || s == 'system' || s == 'local://')
 		return { type: 'local', tag: tag };
@@ -133,8 +143,9 @@ function parse_dns_server_url(raw_spec, tag, detour_tag, resolver_tag) {
 		entry.server_port = hp.port;
 	if ((scheme == 'https' || scheme == 'h3') && path_str != '' && path_str != '/dns-query')
 		entry.path = path_str;
-	if (detour_tag && detour_tag != '' && detour_tag != 'direct')
-		entry.detour = detour_tag;
+	if (eff_detour != '' && lc(eff_detour) != 'direct' &&
+	    !(type(direct_tags) == 'object' && exists(direct_tags, eff_detour)))
+		entry.detour = eff_detour;
 	if (!is_ip_literal(hp.host) && resolver_tag && resolver_tag != '' && resolver_tag != tag)
 		entry.domain_resolver = resolver_tag;
 
@@ -331,6 +342,12 @@ function translate_custom_rule(raw_line, tag_map_lc, direct_tag, primary_proxy_t
 		else
 			return null;
 		break;
+	case 'NETWORK':
+		if (lc(val) == 'tcp' || lc(val) == 'udp' || lc(val) == 'icmp')
+			r.network = [ lc(val) ];
+		else
+			return null;
+		break;
 	case 'PROCESS-NAME':
 		r.process_name = [ val ];
 		break;
@@ -366,6 +383,13 @@ function translate_custom_rule(raw_line, tag_map_lc, direct_tag, primary_proxy_t
 	return apply_target_to_rule(r, tgt);
 }
 
+function shallow_clone_obj(o) {
+	let c = {};
+	for (let k, v in o)
+		c[k] = v;
+	return c;
+}
+
 // --- Main Synthesis Pipeline ---
 let src_path = getenv('PRISM_SRC_PROFILE') || '/etc/prism/profiles/default.json';
 let dst_path = getenv('PRISM_DST_JSON') || '/var/run/prism/config.json';
@@ -376,6 +400,8 @@ if (raw_text == null || trim_str(raw_text) == '') {
 	warn(`prism-json: profile '${src_path}' is empty or unreadable\n`);
 	exit(1);
 }
+if (substr(raw_text, 0, 3) == '\xef\xbb\xbf')
+	raw_text = substr(raw_text, 3);
 
 let src = null;
 try {
@@ -392,7 +418,9 @@ if (type(src) != 'object') {
 
 if (!override_en) {
 	let out_raw = sprintf('%.2J\n', src);
-	if (!fs.writefile(dst_path, out_raw)) {
+	let tmp_raw = dst_path + '.uc.' + (getenv('PRISM_PID') || '0');
+	if (!fs.writefile(tmp_raw, out_raw) || !fs.rename(tmp_raw, dst_path)) {
+		fs.unlink(tmp_raw);
 		warn(`prism-json: failed to write '${dst_path}'\n`);
 		exit(1);
 	}
@@ -431,6 +459,8 @@ let cache_db = trim_str(getenv('PRISM_CACHE_DB') || getenv('PRISM_CACHE_FILE') |
 // 1. Outbounds & Endpoints Normalization
 let removed_dns_tags = [];
 let removed_block_tags = [];
+let direct_tags = {};
+let endpoints = [];
 let outbounds = [];
 let tag_map_lc = {};
 let seen_tags = {};
@@ -439,8 +469,13 @@ let direct_tag = null;
 if (type(src.endpoints) == 'array') {
 	for (let ep in src.endpoints) {
 		if (type(ep) == 'object' && type(ep.tag) == 'string' && ep.tag != '') {
-			seen_tags[ep.tag] = true;
-			tag_map_lc[lc(ep.tag)] = ep.tag;
+			if (exists(seen_tags, ep.tag))
+				continue;
+			let clean_ep = shallow_clone_obj(ep);
+			delete clean_ep.domain_strategy;
+			seen_tags[clean_ep.tag] = true;
+			tag_map_lc[lc(clean_ep.tag)] = clean_ep.tag;
+			push(endpoints, clean_ep);
 		}
 	}
 }
@@ -472,8 +507,11 @@ if (type(src.outbounds) == 'array') {
 		}
 		clean_ob.tag = otag;
 
-		if (otype == 'direct' && direct_tag == null)
-			direct_tag = otag;
+		if (otype == 'direct') {
+			direct_tags[otag] = true;
+			if (direct_tag == null)
+				direct_tag = otag;
+		}
 		if (otype == 'block')
 			add_unique_str(removed_block_tags, otag);
 
@@ -488,10 +526,27 @@ if (direct_tag == null) {
 	if (exists(seen_tags, direct_tag))
 		direct_tag = 'prism-direct';
 	seen_tags[direct_tag] = true;
+	direct_tags[direct_tag] = true;
 	tag_map_lc[lc(direct_tag)] = direct_tag;
 	push(outbounds, { type: 'direct', tag: direct_tag });
 }
 tag_map_lc['direct'] = direct_tag;
+
+function resolve_non_direct_detour(raw_det) {
+	if (type(raw_det) != 'string')
+		return '';
+	let t = trim_str(raw_det);
+	if (t == '' || lc(t) == 'direct' || (t in removed_dns_tags) || (t in removed_block_tags))
+		return '';
+	let resolved = '';
+	if (exists(seen_tags, t))
+		resolved = t;
+	else if (exists(tag_map_lc, lc(t)))
+		resolved = tag_map_lc[lc(t)];
+	if (resolved == '' || exists(direct_tags, resolved) || (resolved in removed_block_tags))
+		return '';
+	return resolved;
+}
 
 // Clean selector / urltest member references to removed dns tags or missing tags
 for (let ob in outbounds) {
@@ -541,11 +596,9 @@ if (primary_proxy_tag == null) {
 		}
 	}
 }
-if (primary_proxy_tag == null && type(src.endpoints) == 'array' && length(src.endpoints) > 0) {
-	let ep0 = src.endpoints[0];
-	if (type(ep0) == 'object' && type(ep0.tag) == 'string' && ep0.tag != '')
-		primary_proxy_tag = ep0.tag;
-}
+if (primary_proxy_tag == null && length(endpoints) > 0)
+	primary_proxy_tag = endpoints[0].tag;
+
 if (primary_proxy_tag == null) {
 	primary_proxy_tag = 'PROXY';
 	if (!exists(seen_tags, primary_proxy_tag)) {
@@ -603,7 +656,118 @@ push(inbounds, {
 	listen_port: dns_port
 });
 
-// 3. Rule Sets (preserve user rule_set + auto-attach local .srs when present)
+// 3. DNS Servers & Rules (Native sing-box v1.14 typed format; built ahead of rule_sets/outbounds resolver sanitization)
+let cn_dns_lines = split_lines(getenv('PRISM_CN_DNS') || '');
+if (length(cn_dns_lines) == 0)
+	cn_dns_lines = [ '223.5.5.5', '119.29.29.29' ];
+
+let proxy_dns_lines = split_lines(getenv('PRISM_PROXY_DNS') || '');
+if (length(proxy_dns_lines) == 0)
+	proxy_dns_lines = [ 'https://1.1.1.1/dns-query', 'tls://8.8.8.8:853' ];
+
+let dns_servers = [];
+let valid_dns_tags = {};
+let direct_dns_tag = null;
+let bootstrap_ip_dns_tag = null;
+
+for (let i = 0; i < length(cn_dns_lines); i++) {
+	let t = (i == 0) ? 'dns-direct' : ('dns-direct-' + (i + 1));
+	let srv = parse_dns_server_url(cn_dns_lines[i], t, '', bootstrap_ip_dns_tag, tag_map_lc, direct_tags);
+	if (srv) {
+		if (direct_dns_tag == null)
+			direct_dns_tag = t;
+		if (bootstrap_ip_dns_tag == null && srv.server && is_ip_literal(srv.server))
+			bootstrap_ip_dns_tag = t;
+		valid_dns_tags[t] = true;
+		push(dns_servers, srv);
+	}
+}
+
+if (direct_dns_tag == null) {
+	direct_dns_tag = 'dns-direct';
+	bootstrap_ip_dns_tag = 'dns-direct';
+	valid_dns_tags['dns-direct'] = true;
+	push(dns_servers, { type: 'udp', tag: 'dns-direct', server: '223.5.5.5' });
+}
+if (bootstrap_ip_dns_tag == null) {
+	bootstrap_ip_dns_tag = 'dns-bootstrap';
+	valid_dns_tags['dns-bootstrap'] = true;
+	push(dns_servers, { type: 'udp', tag: 'dns-bootstrap', server: '223.5.5.5' });
+}
+// Ensure non-IP cn_dns entries added before bootstrap_ip_dns_tag was created get domain_resolver
+for (let srv in dns_servers) {
+	if (srv.server && !is_ip_literal(srv.server) && !srv.domain_resolver && srv.tag != bootstrap_ip_dns_tag)
+		srv.domain_resolver = bootstrap_ip_dns_tag;
+}
+
+let remote_dns_tag = null;
+let remote_detour = (cfg_mode == 'direct' || exists(direct_tags, primary_proxy_tag)) ? '' : primary_proxy_tag;
+for (let i = 0; i < length(proxy_dns_lines); i++) {
+	let t = (i == 0) ? 'dns-remote' : ('dns-remote-' + (i + 1));
+	let srv = parse_dns_server_url(proxy_dns_lines[i], t, remote_detour, bootstrap_ip_dns_tag, tag_map_lc, direct_tags);
+	if (srv) {
+		if (remote_dns_tag == null)
+			remote_dns_tag = t;
+		valid_dns_tags[t] = true;
+		push(dns_servers, srv);
+	}
+}
+if (remote_dns_tag == null)
+	remote_dns_tag = direct_dns_tag;
+
+let fakeip_srv = {
+	type: 'fakeip',
+	tag: 'dns-fakeip',
+	inet4_range: fake4 != '' ? fake4 : '198.18.0.0/15'
+};
+if (ipv6_en && fake6 != '')
+	fakeip_srv.inet6_range = fake6;
+valid_dns_tags['dns-fakeip'] = true;
+push(dns_servers, fakeip_srv);
+
+function sanitize_dialer_fields(obj) {
+	if (type(obj) != 'object')
+		return;
+	if (exists(obj, 'detour')) {
+		let det = (cfg_mode == 'direct') ? '' : resolve_non_direct_detour(obj.detour);
+		if (det == '' || det == obj.tag)
+			delete obj.detour;
+		else
+			obj.detour = det;
+	}
+	if (exists(obj, 'domain_resolver')) {
+		if (type(obj.domain_resolver) == 'string') {
+			if (!exists(valid_dns_tags, obj.domain_resolver))
+				obj.domain_resolver = bootstrap_ip_dns_tag;
+		} else if (type(obj.domain_resolver) == 'object') {
+			let dr = shallow_clone_obj(obj.domain_resolver);
+			if (type(dr.server) != 'string' || !exists(valid_dns_tags, dr.server))
+				dr.server = bootstrap_ip_dns_tag;
+			obj.domain_resolver = dr;
+		} else {
+			delete obj.domain_resolver;
+		}
+	}
+}
+
+for (let ob in outbounds)
+	sanitize_dialer_fields(ob);
+for (let ep in endpoints)
+	sanitize_dialer_fields(ep);
+
+let http_clients = [];
+if (type(src.http_clients) == 'array') {
+	for (let hc in src.http_clients) {
+		if (type(hc) != 'object')
+			continue;
+		let clean_hc = shallow_clone_obj(hc);
+		delete clean_hc.domain_strategy;
+		sanitize_dialer_fields(clean_hc);
+		push(http_clients, clean_hc);
+	}
+}
+
+// 4. Rule Sets (preserve user rule_set, migrate download_detour -> http_client.detour, auto-attach local .srs)
 let rule_sets = [];
 let ruleset_tags = [];
 
@@ -612,10 +776,27 @@ if (type(src.route) == 'object' && type(src.route.rule_set) == 'array') {
 		if (type(rs) != 'object' || rs.tag == null)
 			continue;
 		let clean_rs = {};
+		let legacy_dl_detour = null;
 		for (let k, v in rs) {
-			if (k == 'download_detour')
+			if (k == 'download_detour') {
+				legacy_dl_detour = v;
 				continue;
+			}
 			clean_rs[k] = v;
+		}
+		if (lc(clean_rs.type || '') == 'remote') {
+			if (type(clean_rs.http_client) == 'object') {
+				let hc_obj = shallow_clone_obj(clean_rs.http_client);
+				delete hc_obj.domain_strategy;
+				sanitize_dialer_fields(hc_obj);
+				clean_rs.http_client = hc_obj;
+			} else if (clean_rs.http_client == null && legacy_dl_detour != null && cfg_mode != 'direct') {
+				let migrated_det = resolve_non_direct_detour(legacy_dl_detour);
+				if (migrated_det == '' && lc(trim_str(legacy_dl_detour)) != 'direct' && !exists(direct_tags, primary_proxy_tag))
+					migrated_det = primary_proxy_tag;
+				if (migrated_det != '')
+					clean_rs.http_client = { detour: migrated_det };
+			}
 		}
 		push(rule_sets, clean_rs);
 		if (type(rs.tag) == 'string')
@@ -656,64 +837,7 @@ if (!('geosite-cn' in ruleset_tags) && (file_nonempty(srs_geosite_runtime) || fi
 	push(ruleset_tags, 'geosite-cn');
 }
 
-// 4. DNS Servers & Rules (Native sing-box v1.14 typed format)
-let cn_dns_lines = split_lines(getenv('PRISM_CN_DNS') || '');
-if (length(cn_dns_lines) == 0)
-	cn_dns_lines = [ '223.5.5.5', '119.29.29.29' ];
-
-let proxy_dns_lines = split_lines(getenv('PRISM_PROXY_DNS') || '');
-if (length(proxy_dns_lines) == 0)
-	proxy_dns_lines = [ 'https://1.1.1.1/dns-query', 'tls://8.8.8.8:853' ];
-
-let dns_servers = [];
-let direct_dns_tag = null;
-let bootstrap_ip_dns_tag = null;
-
-for (let i = 0; i < length(cn_dns_lines); i++) {
-	let t = (i == 0) ? 'dns-direct' : ('dns-direct-' + (i + 1));
-	let srv = parse_dns_server_url(cn_dns_lines[i], t, '', bootstrap_ip_dns_tag);
-	if (srv) {
-		if (direct_dns_tag == null)
-			direct_dns_tag = t;
-		if (bootstrap_ip_dns_tag == null && srv.server && is_ip_literal(srv.server))
-			bootstrap_ip_dns_tag = t;
-		push(dns_servers, srv);
-	}
-}
-
-if (direct_dns_tag == null) {
-	direct_dns_tag = 'dns-direct';
-	bootstrap_ip_dns_tag = 'dns-direct';
-	push(dns_servers, { type: 'udp', tag: 'dns-direct', server: '223.5.5.5' });
-}
-if (bootstrap_ip_dns_tag == null) {
-	bootstrap_ip_dns_tag = 'dns-bootstrap';
-	push(dns_servers, { type: 'udp', tag: 'dns-bootstrap', server: '223.5.5.5' });
-}
-
-let remote_dns_tag = null;
-let remote_detour = (cfg_mode == 'direct') ? '' : primary_proxy_tag;
-for (let i = 0; i < length(proxy_dns_lines); i++) {
-	let t = (i == 0) ? 'dns-remote' : ('dns-remote-' + (i + 1));
-	let srv = parse_dns_server_url(proxy_dns_lines[i], t, remote_detour, bootstrap_ip_dns_tag);
-	if (srv) {
-		if (remote_dns_tag == null)
-			remote_dns_tag = t;
-		push(dns_servers, srv);
-	}
-}
-if (remote_dns_tag == null)
-	remote_dns_tag = direct_dns_tag;
-
-let fakeip_srv = {
-	type: 'fakeip',
-	tag: 'dns-fakeip',
-	inet4_range: fake4 != '' ? fake4 : '198.18.0.0/15'
-};
-if (ipv6_en && fake6 != '')
-	fakeip_srv.inet6_range = fake6;
-push(dns_servers, fakeip_srv);
-
+// Assemble DNS rules after rule_sets so geosite-cn attachment is visible
 let fip_domains = [];
 let fip_suffixes = [];
 let fip_regexes = [];
@@ -767,7 +891,6 @@ let dns_obj = {
 	rules: dns_rules,
 	final: (cfg_mode == 'direct') ? direct_dns_tag : remote_dns_tag,
 	strategy: ipv6_en ? 'prefer_ipv4' : 'ipv4_only',
-	independent_cache: true,
 	reverse_mapping: true
 };
 
@@ -824,71 +947,102 @@ if (length(acl_wan_cidrs) > 0) {
 	}
 }
 
-// Sanitize & preserve user route.rules
-function sanitize_user_route_rule(r) {
-	if (type(r) != 'object')
+// Sanitize & preserve user route.rules (including nested logical sub-rules)
+function sanitize_rule_node(r, is_subrule, depth) {
+	if (type(r) != 'object' || depth > 6)
 		return null;
 
-	// Skip duplicate unconditional sniff or protocol=dns hijack rules already placed at top
-	if (r.action == 'sniff' && length(keys(r)) == 1)
-		return null;
-	if ((r.protocol == 'dns' || (type(r.protocol) == 'array' && length(r.protocol) == 1 && r.protocol[0] == 'dns')) &&
-	    (r.action == 'hijack-dns' || (type(r.outbound) == 'string' && (r.outbound in removed_dns_tags))))
-		return null;
+	if (!is_subrule) {
+		if (r.action == 'sniff' && length(keys(r)) == 1)
+			return null;
+		if ((r.protocol == 'dns' || (type(r.protocol) == 'array' && length(r.protocol) == 1 && r.protocol[0] == 'dns')) &&
+		    (r.action == 'hijack-dns' || (type(r.outbound) == 'string' && (r.outbound in removed_dns_tags))))
+			return null;
+	}
 
 	let clean = {};
 	let has_match = false;
 	let add_rs = [];
 
-	for (let k, v in r) {
-		if (k == 'inbound') {
-			// Drop rules bound strictly to user's replaced legacy inbound tags
-			continue;
+	if (r.type == 'logical') {
+		if (type(r.rules) != 'array')
+			return null;
+		let sub_clean = [];
+		for (let sr in r.rules) {
+			let c_sr = sanitize_rule_node(sr, true, depth + 1);
+			if (c_sr)
+				push(sub_clean, c_sr);
 		}
-		if (k == 'geosite') {
-			let arr = (type(v) == 'array') ? v : [ v ];
-			for (let g in arr) {
-				if (type(g) == 'string' && (('geosite-' + lc(g)) in ruleset_tags))
-					add_unique_str(add_rs, 'geosite-' + lc(g));
+		if (length(sub_clean) == 0)
+			return null;
+		clean.type = 'logical';
+		clean.mode = (lc(r.mode || '') == 'or') ? 'or' : 'and';
+		clean.rules = sub_clean;
+		if (r.invert === true)
+			clean.invert = true;
+		if (!is_subrule) {
+			for (let ak in [ 'action', 'outbound', 'method', 'no_drop', 'sniffer', 'timeout', 'strategy', 'server' ]) {
+				if (exists(r, ak))
+					clean[ak] = r[ak];
 			}
-			continue;
 		}
-		if (k == 'geoip') {
-			let arr = (type(v) == 'array') ? v : [ v ];
-			for (let g in arr) {
-				if (type(g) != 'string')
-					continue;
-				if (lc(g) == 'private') {
-					clean.ip_is_private = true;
-					has_match = true;
-				} else if (('geoip-' + lc(g)) in ruleset_tags) {
-					add_unique_str(add_rs, 'geoip-' + lc(g));
+		has_match = true;
+	} else {
+		for (let k, v in r) {
+			if (k == 'inbound')
+				continue;
+			if (is_subrule && (k == 'action' || k == 'outbound' || k == 'method' || k == 'no_drop'))
+				continue;
+			if (k == 'geosite') {
+				let arr = (type(v) == 'array') ? v : [ v ];
+				for (let g in arr) {
+					if (type(g) == 'string' && (('geosite-' + lc(g)) in ruleset_tags))
+						add_unique_str(add_rs, 'geosite-' + lc(g));
 				}
+				continue;
 			}
-			continue;
-		}
-		if (k == 'rule_set_ipcidr_match_source') {
-			clean.rule_set_ip_cidr_match_source = v;
-			has_match = true;
-			continue;
-		}
-		if (k == 'rule_set') {
-			let arr = (type(v) == 'array') ? v : [ v ];
-			for (let rs_tag in arr) {
-				if (type(rs_tag) == 'string' && (rs_tag in ruleset_tags))
-					add_unique_str(add_rs, rs_tag);
+			if (k == 'geoip') {
+				let arr = (type(v) == 'array') ? v : [ v ];
+				for (let g in arr) {
+					if (type(g) != 'string')
+						continue;
+					if (lc(g) == 'private') {
+						clean.ip_is_private = true;
+						has_match = true;
+					} else if (('geoip-' + lc(g)) in ruleset_tags) {
+						add_unique_str(add_rs, 'geoip-' + lc(g));
+					}
+				}
+				continue;
 			}
-			continue;
+			if (k == 'rule_set_ipcidr_match_source') {
+				clean.rule_set_ip_cidr_match_source = v;
+				has_match = true;
+				continue;
+			}
+			if (k == 'rule_set') {
+				let arr = (type(v) == 'array') ? v : [ v ];
+				for (let rs_tag in arr) {
+					if (type(rs_tag) == 'string' && (rs_tag in ruleset_tags))
+						add_unique_str(add_rs, rs_tag);
+				}
+				continue;
+			}
+			if (k != 'action' && k != 'outbound' && k != 'method' && k != 'no_drop' && k != 'type' && k != 'invert')
+				has_match = true;
+			clean[k] = v;
 		}
-		if (k != 'action' && k != 'outbound' && k != 'method' && k != 'no_drop' && k != 'type')
+
+		if (length(add_rs) > 0) {
+			clean.rule_set = add_rs;
 			has_match = true;
-		clean[k] = v;
+		}
 	}
 
-	if (length(add_rs) > 0) {
-		clean.rule_set = add_rs;
-		has_match = true;
-	}
+	if (!has_match)
+		return null;
+	if (is_subrule)
+		return clean;
 
 	if (type(clean.outbound) == 'string') {
 		let ob_tag = clean.outbound;
@@ -908,8 +1062,6 @@ function sanitize_user_route_rule(r) {
 		}
 	}
 
-	if (!has_match && clean.type != 'logical')
-		return null;
 	if (!clean.action && !clean.outbound)
 		return null;
 
@@ -918,7 +1070,7 @@ function sanitize_user_route_rule(r) {
 
 if (type(src.route) == 'object' && type(src.route.rules) == 'array') {
 	for (let ur in src.route.rules) {
-		let sr = sanitize_user_route_rule(ur);
+		let sr = sanitize_rule_node(ur, false, 0);
 		if (sr)
 			push(route_rules, sr);
 	}
@@ -1016,10 +1168,10 @@ if (type(src.certificate) == 'object')
 	final_cfg.certificate = src.certificate;
 if (type(src.certificate_providers) == 'array' && length(src.certificate_providers) > 0)
 	final_cfg.certificate_providers = src.certificate_providers;
-if (type(src.http_clients) == 'array' && length(src.http_clients) > 0)
-	final_cfg.http_clients = src.http_clients;
-if (type(src.endpoints) == 'array' && length(src.endpoints) > 0)
-	final_cfg.endpoints = src.endpoints;
+if (length(http_clients) > 0)
+	final_cfg.http_clients = http_clients;
+if (length(endpoints) > 0)
+	final_cfg.endpoints = endpoints;
 if (type(src.services) == 'array' && length(src.services) > 0)
 	final_cfg.services = src.services;
 

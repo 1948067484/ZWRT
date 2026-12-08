@@ -37,6 +37,7 @@ return view.extend({
 		latestSt = latestSt || {};
 		var pollInFlight = false;
 		var statusTableWrap = E('div', {});
+		var m = null;
 
 		var syncEnabledDom = function(valStr) {
 			var cb = document.getElementById('widget.cbid.prism.config.enabled');
@@ -47,7 +48,12 @@ return view.extend({
 
 		var runServiceAction = function(act, busyText, doneTitle, doneMsg) {
 			api.showBusyModal(_('服务控制'), busyText);
-			return api.action(act, '', '').then(function(res) {
+			var preSave = (act === 'start' || act === 'restart' || act === 'fw_reload')
+				? api.savePendingFormToUci(m)
+				: Promise.resolve();
+			return preSave.then(function() {
+				return api.action(act, '', '');
+			}).then(function(res) {
 				return api.status().catch(function() { return latestSt; }).then(function(nextSt) {
 					if (nextSt) {
 						latestSt = nextSt;
@@ -98,7 +104,19 @@ return view.extend({
 				'class': 'btn cbi-button cbi-button-action',
 				'href': api.buildDashboardUrl(ctrlPort, ctrlSecret),
 				'target': '_blank',
-				'rel': 'noreferrer'
+				'rel': 'noreferrer',
+				'click': function(ev) {
+					if (!st.running || st.ctrl_listening === false) {
+						ev.preventDefault();
+						api.showResultModal(
+							_('控制面板尚未就绪'),
+							false,
+							!st.running
+								? _('Prism 核心服务当前未运行，请先启动服务后再打开控制面板。')
+								: (_('外部控制端口 :') + ctrlPort + _(' 当前未监听，请检查日志或前往“运行诊断”部署静态面板资源。'))
+						);
+					}
+				}
 			}, _('打开控制面板 (:') + ctrlPort + ')');
 
 			var rows = [
@@ -186,8 +204,8 @@ return view.extend({
 			});
 		}, 10);
 
-		var m = new form.Map('prism', _('Prism'),
-			_('基于 nftables 与硬件快转协同的轻量级路由转发服务。常规选项修改后点击页面底部“保存并应用”即可弹窗生效。'));
+		m = new form.Map('prism', _('Prism'),
+			_('基于 nftables 与硬件快转协同的轻量级路由转发服务。常规选项修改后点击页面底部“保存并应用”或上方“启动/重启服务”即可生效。'));
 
 		var s = m.section(form.NamedSection, 'config', 'main', _('核心参数'));
 		s.addremove = false;

@@ -262,20 +262,20 @@ return view.extend({
 		o = s.taboption('route', form.ListValue, 'dport_mode', _('受管目标端口范围'),
 			_('在“常用端口”或“自定义端口”模式下，非列表端口（如大流量 P2P 高位端口）将直接在内核层放行，不占用核心连接表。'));
 		o.value('all', _('全端口接管（默认，适合全场景应用）'));
-		o.value('common', _('仅常用 Web 与通讯端口（80 / 443 / 8080 / 8443 / 5228 等）'));
+		o.value('common', _('仅常用 Web 与通讯端口（80 / 443 / 8080 / 8443）'));
 		o.value('custom', _('自定义受管目标端口列表'));
 		o.default = 'all';
 
 		o = s.taboption('route', form.DynamicList, 'proxy_dports', _('自定义受管目标端口'),
-			_('填写需要进入路由核心的目标端口或端口范围（例如 80、443、8000-8080）。'));
-		o.datatype = 'portrange';
+			_('填写需要进入路由核心的目标端口、端口区间或协议限定端口（例如 80、443、8000-8080、tcp:8443、udp:3478）。'));
+		o.validate = api.validatePortOrProtoRangeOpt;
 		o.placeholder = '443';
 		o.depends('dport_mode', 'custom');
 
 		o = s.taboption('route', form.DynamicList, 'bypass_ports', _('直连豁免目标端口'),
-			_('命中这些目标端口的 TCP/UDP 流量始终直连放行（例如 NTP 123 或特定实时业务端口；前 16 个单端口将同步下发至 NPU 硬件旁路表）。'));
-		o.datatype = 'portrange';
-		o.placeholder = '123';
+			_('命中这些目标端口的 TCP/UDP 流量始终直连放行（支持 123、udp:123、tcp:8000-8080 等格式；前 16 个单端口将同步下发至 NPU 硬件旁路表）。'));
+		o.validate = api.validatePortOrProtoRangeOpt;
+		o.placeholder = 'udp:123';
 
 		o = s.taboption('route', form.Flag, 'bypass_quic', _('抑制 UDP 443 (QUIC) 协议'),
 			_('在转发链拦截发往外部的 UDP 443 报文，促使客户端自动回退为标准 TCP TLS 连接以提升吞吐稳定性。'));

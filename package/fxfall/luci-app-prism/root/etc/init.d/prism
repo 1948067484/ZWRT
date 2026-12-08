@@ -43,20 +43,48 @@ prism_core_pids() {
 	done
 }
 
+STOPPING_TUN_DEV=""
+
+short_wait_step() {
+	sleep 0.2 2>/dev/null || sleep 1
+}
+
 wait_core_stopped() {
-	local tun_dev pids i=0
+	local tun_dev prev_tun pids i=0 max_ticks=40
+	if ! sleep 0.2 2>/dev/null; then
+		max_ticks=8
+	fi
 	tun_dev="$(uci -q get prism.config.tun_device || echo 'prism0')"
-	while [ "$i" -lt 6 ]; do
+	prev_tun="${STOPPING_TUN_DEV:-}"
+	if [ -z "$prev_tun" ] && [ -f "$RUNTIME_DIR/applied.state" ]; then
+		prev_tun="$(sed -n 's/^tun=//p' "$RUNTIME_DIR/applied.state" 2>/dev/null | head -n 1)"
+	fi
+	while [ "$i" -lt "$max_ticks" ]; do
 		pids="$(prism_core_pids)"
-		if [ -z "$pids" ] && [ ! -d "/sys/class/net/$tun_dev" ]; then
+		if [ -z "$pids" ] && [ ! -d "/sys/class/net/$tun_dev" ] && \
+		   { [ -z "$prev_tun" ] || [ ! -d "/sys/class/net/$prev_tun" ]; }; then
 			return 0
 		fi
-		if [ "$i" -eq 4 ] && [ -n "$pids" ]; then
-			kill $pids 2>/dev/null || true
+		if [ -n "$pids" ]; then
+			if [ "$max_ticks" -eq 40 ]; then
+				if [ "$i" -eq 15 ]; then
+					kill $pids 2>/dev/null || true
+				elif [ "$i" -ge 30 ]; then
+					kill -9 $pids 2>/dev/null || true
+				fi
+			else
+				if [ "$i" -eq 3 ]; then
+					kill $pids 2>/dev/null || true
+				elif [ "$i" -ge 6 ]; then
+					kill -9 $pids 2>/dev/null || true
+				fi
+			fi
 		fi
-		sleep 1
+		short_wait_step
 		i=$((i + 1))
 	done
+	pids="$(prism_core_pids)"
+	[ -n "$pids" ] && kill -9 $pids 2>/dev/null || true
 	return 0
 }
 
@@ -137,13 +165,15 @@ start_service() {
 }
 
 stop_service() {
+	if [ -f "$RUNTIME_DIR/applied.state" ]; then
+		STOPPING_TUN_DEV="$(sed -n 's/^tun=//p' "$RUNTIME_DIR/applied.state" 2>/dev/null | head -n 1)"
+	fi
 	kill_stale_postup
 	"$PROG_CTL" down >/dev/null 2>&1 || true
 }
 
 reload_service() {
 	stop
-	wait_core_stopped
 	start
 }
 
