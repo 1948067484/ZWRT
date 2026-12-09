@@ -18,16 +18,16 @@
  *                       lan2..lan4 LEDs & reset button GPIOs kept as candidates (not individually mapped).
  *  - Verified on live China Telecom 10G-EPON (asym): CTC 3.0 (0x30) OAM auth, D-13 v2 L2 offload.
  *
- * Partition layout preserves ALL factory calibration partitions (0x0000000..0x01700000):
- *  - 0x0000000..0x0030000  u-boot (3 MiB, RO)
- *  - 0x0030000..0x0050000  others (2 MiB, RO)
- *  - 0x0050000..0x0090000  parameter tags (4 MiB, RO — CRITICAL: F7005TV3 is 4 MiB, NOT 2 MiB!)
- *  - 0x0090000..0x00d0000  wlan (4 MiB, RO)
- *  - 0x00d0000..0x0150000  usercfg (8 MiB, RO)
- *  - 0x0150000..0x0170000  dbus (2 MiB, RO)
- *  - 0x0170000..0x0270000  kernel (16 MiB, bare FIT @ stock kernel1 start)
- *  - 0x0270000..0x0ff0000  ubi (216 MiB, dynamic rootfs + rootfs_data)
- *  - 0x0ff0000..0x1000000  bbt_reserved (1 MiB, RO)
+ * Partition layout preserves ALL factory calibration partitions (0x00000000..0x01700000):
+ *  - 0x00000000..0x00300000  u-boot (3 MiB, RO)
+ *  - 0x00300000..0x00500000  others (2 MiB, RO)
+ *  - 0x00500000..0x00900000  parameter tags (4 MiB, RO — CRITICAL: F7005TV3 is 4 MiB, NOT 2 MiB!)
+ *  - 0x00900000..0x00d00000  wlan (4 MiB, RO)
+ *  - 0x00d00000..0x01500000  usercfg (8 MiB, RO)
+ *  - 0x01500000..0x01700000  dbus (2 MiB, RO)
+ *  - 0x01700000..0x02700000  kernel (16 MiB, bare FIT @ stock kernel1 start)
+ *  - 0x02700000..0x0ff00000  ubi (216 MiB, dynamic rootfs + rootfs_data)
+ *  - 0x0ff00000..0x10000000  bbt_reserved (1 MiB, RO)
  */
 /dts-v1/;
 
@@ -145,8 +145,12 @@
 	sda-gpios = <&gpio0 10 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
 };
 
-/* Verified usb=0 on F7005TV3 (/proc/capability/portinfo). */
+/* Verified usb=0 on F7005TV3 (/proc/capability/portinfo); template enables usb3. */
 &usb2 {
+	status = "disabled";
+};
+
+&usb3 {
 	status = "disabled";
 };
 
