@@ -29,6 +29,13 @@ define Package/luci-app-prism-sb/description
   the profile.
 endef
 
+define Build/Prepare
+	mkdir -p $(PKG_BUILD_DIR)
+endef
+
+define Build/Compile
+endef
+
 define Package/luci-app-prism-sb/conffiles
 /etc/config/prism_sb
 /etc/prism-sb/cn_ipv4.txt

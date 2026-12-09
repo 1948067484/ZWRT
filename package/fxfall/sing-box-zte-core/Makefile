@@ -21,6 +21,13 @@ define Package/sing-box-zte-core/description
   used by luci-app-prism-sb. Statically linked for aarch64 (ZX279133).
 endef
 
+define Build/Prepare
+	mkdir -p $(PKG_BUILD_DIR)
+endef
+
+define Build/Compile
+endef
+
 define Package/sing-box-zte-core/install
 	$(INSTALL_DIR) $(1)/usr/bin
 	$(INSTALL_BIN) ./files/sing-box-zte $(1)/usr/bin/sing-box-zte
