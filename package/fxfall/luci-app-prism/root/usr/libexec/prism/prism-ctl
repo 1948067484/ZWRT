@@ -328,7 +328,7 @@ load_uci_cfg() {
 	config_get CFG_MIHOMO_CORE_PATH config core_path "/etc/prism/core/mihomo"
 	config_get CFG_SINGBOX_CORE_PATH config singbox_core_path "/etc/prism/core/sing-box"
 	config_get CFG_MIHOMO_GH_REPO config github_repo "v62p7w24s9-pixel/mihomo-zte"
-	config_get CFG_SINGBOX_GH_REPO config singbox_github_repo "SagerNet/sing-box"
+	config_get CFG_SINGBOX_GH_REPO config singbox_github_repo "v62p7w24s9-pixel/sing-box-zte"
 	config_get CFG_GH_CHANNEL config github_channel "stable"
 	config_get CFG_GH_PROXY config github_proxy ""
 	config_get CFG_UI_TYPE config ui_type "metacubexd"
@@ -364,7 +364,7 @@ load_uci_cfg() {
 	if [ "$CFG_CORE_TYPE" = "singbox" ]; then
 		CFG_CORE_LABEL="sing-box"
 		CFG_CORE_PATH="${CFG_SINGBOX_CORE_PATH:-/etc/prism/core/sing-box}"
-		CFG_GH_REPO="${CFG_SINGBOX_GH_REPO:-SagerNet/sing-box}"
+		CFG_GH_REPO="${CFG_SINGBOX_GH_REPO:-v62p7w24s9-pixel/sing-box-zte}"
 		CFG_PROFILE="${CFG_SINGBOX_PROFILE:-/etc/prism/profiles/default.json}"
 		CFG_SUB_URL="$CFG_SINGBOX_SUB_URL"
 		CFG_SUB_UA="${CFG_SINGBOX_SUB_UA:-sing-box}"
@@ -3386,7 +3386,7 @@ resolve_target_core_context() {
 		singbox|sing-box)
 			WANT_CORE_TYPE="singbox"
 			WANT_CORE_PATH="${CFG_SINGBOX_CORE_PATH:-/etc/prism/core/sing-box}"
-			WANT_GH_REPO="${CFG_SINGBOX_GH_REPO:-SagerNet/sing-box}"
+			WANT_GH_REPO="${CFG_SINGBOX_GH_REPO:-v62p7w24s9-pixel/sing-box-zte}"
 			;;
 		mihomo)
 			WANT_CORE_TYPE="mihomo"
@@ -3599,8 +3599,18 @@ cmd_install_core() {
 }
 
 pick_arm64_asset_url() {
-	local urls="$1" u=""
-	u="$(printf '%s\n' "$urls" | grep -E 'linux-arm64.*\.gz$' | grep -v '\.tar\.gz$' | grep -v 'compatible' | head -n 1 || true)"
+	local urls="$1" want_type="${2:-${WANT_CORE_TYPE:-}}" pfx="" u=""
+	case "$want_type" in
+		singbox|sing-box) pfx='/(sing-box|singbox)[^/]*' ;;
+		mihomo) pfx='/(mihomo|clash)[^/]*' ;;
+	esac
+	if [ -n "$pfx" ]; then
+		u="$(printf '%s\n' "$urls" | grep -Ei "${pfx}linux-arm64.*\.gz$" | grep -v '\.tar\.gz$' | grep -v 'compatible' | head -n 1 || true)"
+		[ -n "$u" ] || u="$(printf '%s\n' "$urls" | grep -Ei "${pfx}linux-arm64.*\.tar\.gz$" | grep -v 'compatible' | head -n 1 || true)"
+		[ -n "$u" ] || u="$(printf '%s\n' "$urls" | grep -Ei "${pfx}linux-arm64.*\.(gz|zip)$" | head -n 1 || true)"
+		[ -n "$u" ] || u="$(printf '%s\n' "$urls" | grep -Ei "${pfx}linux-arm64" | grep -vE '\.(sha256|md5|txt|deb|rpm|pkg|sig|asc)$' | head -n 1 || true)"
+	fi
+	[ -n "$u" ] || u="$(printf '%s\n' "$urls" | grep -E 'linux-arm64.*\.gz$' | grep -v '\.tar\.gz$' | grep -v 'compatible' | head -n 1 || true)"
 	[ -n "$u" ] || u="$(printf '%s\n' "$urls" | grep -E 'linux-arm64.*\.tar\.gz$' | grep -v 'compatible' | head -n 1 || true)"
 	[ -n "$u" ] || u="$(printf '%s\n' "$urls" | grep -E 'linux-arm64.*\.(gz|zip)$' | head -n 1 || true)"
 	[ -n "$u" ] || u="$(printf '%s\n' "$urls" | grep -E 'linux-arm64' | grep -vE '\.(sha256|md5|txt|deb|rpm|pkg|sig|asc)$' | head -n 1 || true)"

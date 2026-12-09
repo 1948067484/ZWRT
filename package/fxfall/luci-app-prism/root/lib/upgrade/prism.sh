@@ -44,7 +44,7 @@ prism_filter_conffiles() {
 	local rom_core="${PRISM_UPGRADE_ROM_CORE:-/rom/usr/bin/mihomo}"
 	local rom_sb_core="${PRISM_UPGRADE_ROM_SB_CORE:-/rom/usr/bin/sing-box}"
 	local proc_mtd="${PRISM_UPGRADE_PROC_MTD:-/proc/mtd}"
-	local max_core_bytes="${PRISM_UPGRADE_MAX_CORE_BYTES:-20971520}"
+	local max_core_bytes="${PRISM_UPGRADE_MAX_CORE_BYTES:-}"
 	local max_mmdb_bytes=8388608
 	local max_geosite_bytes=10485760
 
@@ -66,6 +66,31 @@ prism_filter_conffiles() {
 	storage_dir="/${storage_dir#/}"
 	storage_dir="${storage_dir%/}"
 	[ -n "$storage_dir" ] || storage_dir="/etc/prism"
+
+	# Uncompressed slim sing-box ELF is ~25.6 MiB (demand-paged to save ~12-14 MiB RAM).
+	# Raise the default sysupgrade cap from 20 MiB to 32 MiB on >=64 MiB /overlay boards,
+	# while keeping the conservative 20 MiB cap on small-flash routers.
+	if [ -z "$max_core_bytes" ]; then
+		local ov_total_kb=""
+		if [ -d "${root_pfx}/overlay" ]; then
+			ov_total_kb="$(df -Pk "${root_pfx}/overlay" 2>/dev/null | awk 'NR==2 { print $2 }' || true)"
+		fi
+		case "$ov_total_kb" in
+			''|*[!0-9]*)
+				ov_total_kb="$(df -Pk "${root_pfx}${storage_dir}" 2>/dev/null | awk 'NR==2 { print $2 }' || true)"
+				;;
+		esac
+		case "$ov_total_kb" in
+			''|*[!0-9]*) max_core_bytes=20971520 ;;
+			*)
+				if [ "$ov_total_kb" -ge 65536 ]; then
+					max_core_bytes=33554432
+				else
+					max_core_bytes=20971520
+				fi
+				;;
+		esac
+	fi
 
 	core_path="${core_path:-${storage_dir}/core/mihomo}"
 	core_path="/${core_path#/}"

@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-prism
 PKG_VERSION:=2.0.0
-PKG_RELEASE:=8
+PKG_RELEASE:=9
 PKG_LICENSE:=MIT
 
 PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-$(PKG_VERSION)
@@ -98,6 +98,9 @@ endef
 define Package/luci-app-prism/postinst
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
+if [ -x /etc/uci-defaults/99-prism-ucitrack ]; then
+	/etc/uci-defaults/99-prism-ucitrack && rm -f /etc/uci-defaults/99-prism-ucitrack
+fi
 rm -f /www/luci-static/resources/view/prism/overview.js 2>/dev/null || true
 rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/* 2>/dev/null || true
 /etc/init.d/rpcd reload >/dev/null 2>&1 || true

@@ -36,7 +36,7 @@ return view.extend({
 
 		var getRepoForCoreType = function(ct) {
 			if (ct === 'singbox')
-				return uci.get('prism', 'config', 'singbox_github_repo') || 'SagerNet/sing-box';
+				return uci.get('prism', 'config', 'singbox_github_repo') || 'v62p7w24s9-pixel/sing-box-zte';
 			return uci.get('prism', 'config', 'github_repo') || 'v62p7w24s9-pixel/mihomo-zte';
 		};
 
@@ -443,10 +443,10 @@ return view.extend({
 		o.value('MetaCubeX/mihomo', 'MetaCubeX/mihomo（官方标准源）');
 
 		o = s.option(form.Value, 'singbox_github_repo', _('sing-box 上游仓库标识'),
-			_('当激活 sing-box 内核时用于在线检查与下载，也可直接使用上方“上传本地核心”安装定制编译版 sing-box-linux-arm64-zte。'));
-		o.default = 'SagerNet/sing-box';
-		o.value('v62p7w24s9-pixel/sing-box-zte', 'v62p7w24s9-pixel/sing-box-zte（BTTL SEC 硬件加速轻量化适配源）');
-		o.value('SagerNet/sing-box', 'SagerNet/sing-box（官方标准源，默认）');
+			_('当激活 sing-box 内核时用于在线检查与下载，也可直接使用上方“上传本地核心”安装定制编译版 sing-box-linux-arm64-zte（或 .gz）。'));
+		o.default = 'v62p7w24s9-pixel/sing-box-zte';
+		o.value('v62p7w24s9-pixel/sing-box-zte', 'v62p7w24s9-pixel/sing-box-zte（BTTL SEC 硬件加速轻量化无 UPX 适配源，默认）');
+		o.value('SagerNet/sing-box', 'SagerNet/sing-box（官方标准源）');
 
 		o = s.option(form.ListValue, 'github_channel', _('核心发布通道'));
 		o.value('stable', _('稳定正式版 (Stable)'));
