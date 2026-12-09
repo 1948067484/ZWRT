@@ -134,7 +134,7 @@ case "$1" in
 						;;
 					update_geodata)
 						case "$act_arg" in
-							all) "$CTL" update-geodata all ;;
+							all|srs) "$CTL" update-geodata "$act_arg" ;;
 							*) "$CTL" update-geodata ;;
 						esac
 						;;

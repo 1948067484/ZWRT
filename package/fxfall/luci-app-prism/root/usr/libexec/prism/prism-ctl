@@ -2702,6 +2702,7 @@ cmd_update_sub() {
 		json_error "download failed"
 		return 1
 	fi
+	tr -d '\r' < "$tmp" > "${tmp}.clean.$$" && mv -f "${tmp}.clean.$$" "$tmp"
 	if [ "$fmt" = "json" ]; then
 		if ! validate_json_profile_structure "$tmp"; then
 			rm -f "$tmp"
@@ -2709,7 +2710,7 @@ cmd_update_sub() {
 			return 1
 		fi
 	else
-		if ! grep -Eq '^(proxies|proxy-providers|proxy-groups):' "$tmp"; then
+		if ! grep -Eq '^[[:space:]]*(proxies|proxy-providers|proxy-groups|rules)[[:space:]]*:' "$tmp"; then
 			rm -f "$tmp"
 			json_error "downloaded file is not a valid Mihomo YAML profile"
 			return 1

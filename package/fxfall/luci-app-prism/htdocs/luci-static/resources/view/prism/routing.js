@@ -111,7 +111,10 @@ return view.extend({
 							_('更新全量地理库'),
 							_('正在同步 GeoIP 与 GeoSite 域名数据库，请稍候…'),
 							function(r, sNow) {
-								return _('已同步更新：') + (r.updated || 'geoip + geosite') +
+								var upText = (typeof r.updated === 'number')
+									? (r.updated + _(' 项地理库文件'))
+									: (r.updated || 'GeoIP + GeoSite');
+								return _('已同步更新：') + upText +
 									_('（当前地理库占用 ') + api.formatBytes(sNow.geodata_bytes || 0) + _('）。');
 							}
 						);
