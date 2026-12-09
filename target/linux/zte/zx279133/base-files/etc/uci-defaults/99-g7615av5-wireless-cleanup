@@ -1,0 +1,39 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Remove stale closed-source mtwifi radio definitions left in /etc/config/wireless
+# after switching a G7615AV5 to the open-source mt76/mt7915e stack.  Without this
+# the old radio0/radio1 (type=mtwifi) remain visible as "Generic unknown" devices
+# and the mt76 radios are appended as radio2/radio3.
+
+board=$(cat /tmp/sysinfo/board_name 2>/dev/null)
+case "$board" in
+	zte,g7615av5|zte,zxhn-g7615av5|zte_g7615av5|zte_zxhn-g7615av5)
+		;;
+	*)
+		exit 0
+		;;
+esac
+
+# Only act when the open-source driver is actually installed.
+grep -qs '^mt7915e' /etc/modules.d/* 2>/dev/null || exit 0
+[ -f /etc/config/wireless ] || exit 0
+
+# Collect the stale device sections first; deleting them during a config_foreach
+# walk can skip entries on some uci implementations.
+stale_devs=$(uci show wireless 2>/dev/null | \
+	sed -n "s/^wireless\.\([^.=]*\)\.type='mtwifi'/\1/p")
+
+for dev in $stale_devs; do
+	[ -n "$dev" ] || continue
+	stale_ifaces=$(uci show wireless 2>/dev/null | \
+		sed -n "s/^wireless\.\([^.=]*\)\.device='${dev}'/\1/p")
+	for iface in $stale_ifaces; do
+		[ -n "$iface" ] && uci delete "wireless.${iface}" 2>/dev/null
+	done
+	uci delete "wireless.${dev}" 2>/dev/null
+done
+
+[ -n "$stale_devs" ] && uci commit wireless
+
+exit 0

@@ -118,6 +118,7 @@ jobs:
             # 开源 MT7916 驱动栈（mt76/mt7915e），不再加载厂商闭源 mt_wifi
             echo "CONFIG_PACKAGE_kmod-mt7915e=y"
             echo "CONFIG_PACKAGE_kmod-mt7916-firmware=y"
+            echo "CONFIG_PACKAGE_wpad-openssl=y"
             # 仅作为只读校准数据提取器：把 wlan 分区里的 0x7916 caldata
             # 落到 /lib/firmware/mediatek/mt7916_eeprom.bin，供 mt7915e 使用
             echo "CONFIG_PACKAGE_zte-mtwifi-support=y"
@@ -159,7 +160,7 @@ jobs:
           grep -q "CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615av5=y" .config \
             || { echo "G7615AV5 profile 未生效，检查 target/board 配置"; exit 1; }
 
-          for pkg in kmod-mt7915e kmod-mt7916-firmware zte-mtwifi-support sing-box-zte-core luci-app-prism-sb etherwake luci-app-wol ddns-go luci-app-ddns-go; do
+          for pkg in kmod-mt7915e kmod-mt7916-firmware wpad-openssl zte-mtwifi-support sing-box-zte-core luci-app-prism-sb etherwake luci-app-wol ddns-go luci-app-ddns-go; do
             grep -q "CONFIG_PACKAGE_${pkg}=y" .config \
               || { echo "缺少关键包: ${pkg}"; exit 1; }
           done
@@ -210,6 +211,8 @@ jobs:
               || { echo "manifest 中没有开源 kmod-mt7915e"; exit 1; }
             grep -q '^kmod-mt7916-firmware' "${MANIFEST}" \
               || { echo "manifest 中没有 kmod-mt7916-firmware"; exit 1; }
+            grep -q '^wpad-openssl' "${MANIFEST}" \
+              || { echo "manifest 中没有 wpad-openssl，无线无法启动 AP"; exit 1; }
             if grep -qE '^(kmod-zte-mt7916-mtwifi|luci-app-zte-mtwifi)' "${MANIFEST}"; then
               echo "错误：manifest 中混入了厂商闭源 mtwifi 驱动"
               exit 1
