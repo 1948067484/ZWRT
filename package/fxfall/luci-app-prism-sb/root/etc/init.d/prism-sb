@@ -1,0 +1,169 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: MIT
+# Prism-SB (sing-box edition of Prism). Derived from luci-app-prism's
+# /etc/init.d/prism by fxfall / lecheng2018.
+
+START=96
+STOP=14
+USE_PROCD=1
+
+PROG_CTL="/usr/libexec/prism-sb/prism-sb-ctl"
+RUNTIME_DIR="/var/run/prism-sb"
+POSTUP_PID_FILE="/var/run/prism-sb/postup.pid"
+
+kill_stale_postup() {
+	if [ -f "$POSTUP_PID_FILE" ]; then
+		local old_pid
+		old_pid="$(cat "$POSTUP_PID_FILE" 2>/dev/null || true)"
+		rm -f "$POSTUP_PID_FILE"
+		case "$old_pid" in
+			''|*[!0-9]*) ;;
+			*)
+				if kill -0 "$old_pid" 2>/dev/null; then
+					kill "$old_pid" 2>/dev/null || true
+					wait "$old_pid" 2>/dev/null || true
+				fi
+				;;
+		esac
+	fi
+}
+
+prism_sb_core_pids() {
+	local p comm
+	for p in $(pgrep -f "[r]un -D ${RUNTIME_DIR} -c ${RUNTIME_DIR}/[c]onfig[.]json" 2>/dev/null || true); do
+		[ "$p" != "$$" ] && [ "$p" != "${PPID:-0}" ] || continue
+		if [ -r "/proc/$p/comm" ]; then
+			comm="$(cat "/proc/$p/comm" 2>/dev/null || true)"
+			case "$comm" in
+				sh|ash|bash|busybox|pgrep|pkill|prism-sb-ctl|luci-sysupgrade*) continue ;;
+			esac
+		fi
+		printf '%s\n' "$p"
+	done
+}
+
+wait_core_stopped() {
+	local tun_dev pids i=0
+	tun_dev="$(uci -q get prism_sb.config.tun_device || echo 'prismsb0')"
+	while [ "$i" -lt 6 ]; do
+		pids="$(prism_sb_core_pids)"
+		if [ -z "$pids" ] && [ ! -d "/sys/class/net/$tun_dev" ]; then
+			return 0
+		fi
+		if [ "$i" -eq 4 ] && [ -n "$pids" ]; then
+			kill $pids 2>/dev/null || true
+		fi
+		sleep 1
+		i=$((i + 1))
+	done
+	return 0
+}
+
+boot() {
+	start "$@"
+}
+
+start_service() {
+	local enabled core_bin npu_offload quic_rx_batch quic_stream_borrow quic_tx_arena
+	kill_stale_postup
+
+	config_load prism_sb
+	config_get_bool enabled config enabled 0
+	if [ "$enabled" -ne 1 ]; then
+		"$PROG_CTL" down >/dev/null 2>&1 || true
+		return 0
+	fi
+
+	# Conflict guard: never run together with the mihomo-based Prism.
+	if ! "$PROG_CTL" conflict-check >/dev/null 2>&1; then
+		logger -t prism-sb "refusing to start: the original mihomo Prism (luci-app-prism) is running; stop it first"
+		return 1
+	fi
+
+	config_get_bool npu_offload config npu_offload 1
+	config_get_bool quic_rx_batch config quic_rx_batch 0
+	config_get_bool quic_stream_borrow config quic_stream_borrow 0
+	config_get_bool quic_tx_arena config quic_tx_arena 0
+	if [ "$npu_offload" -eq 0 ]; then
+		quic_rx_batch=0
+		quic_stream_borrow=0
+		quic_tx_arena=0
+	fi
+
+	if [ ! -c /dev/net/tun ]; then
+		modprobe tun >/dev/null 2>&1 || insmod tun >/dev/null 2>&1 || true
+		if [ ! -c /dev/net/tun ]; then
+			logger -t prism-sb "error: /dev/net/tun device not available (is kmod-npu-tun/kmod-tun loaded?)"
+		fi
+	fi
+
+	if ! "$PROG_CTL" prepare; then
+		"$PROG_CTL" down >/dev/null 2>&1 || true
+		logger -t prism-sb "prepare failed (missing core binary, invalid profile, or flowproxy DNS conflict)"
+		return 1
+	fi
+
+	core_bin="$("$PROG_CTL" resolve-core)"
+	[ -n "$core_bin" ] && [ -x "$core_bin" ] || {
+		"$PROG_CTL" down >/dev/null 2>&1 || true
+		"$PROG_CTL" set-error "selected sing-box core is missing or not executable; check core_mode and core_path on the Diagnostics page (no fallback to another core)" >/dev/null 2>&1 || true
+		logger -t prism-sb "core binary not found or not executable"
+		return 1
+	}
+
+	logger -t prism-sb "starting core: $core_bin run -D $RUNTIME_DIR -c $RUNTIME_DIR/config.json (npu_offload=$npu_offload quic_rx_batch=$quic_rx_batch quic_stream_borrow=$quic_stream_borrow quic_tx_arena=$quic_tx_arena)"
+
+	procd_open_instance "core"
+	procd_set_param command "$core_bin" run -D "$RUNTIME_DIR" -c "$RUNTIME_DIR/config.json" --disable-color
+	local core_env=""
+	[ "$npu_offload" -eq 0 ] && core_env="SING_BOX_NO_HW_SEC=1"
+	[ "$quic_rx_batch" -eq 1 ] && core_env="${core_env:+$core_env }ZXSEC_QUIC_RX_BATCH=1"
+	[ "$quic_stream_borrow" -eq 1 ] && core_env="${core_env:+$core_env }ZXSEC_QUIC_STREAM_BORROW=1"
+	[ "$quic_tx_arena" -eq 1 ] && core_env="${core_env:+$core_env }ZXSEC_QUIC_TX_ARENA=1"
+	if [ -n "$core_env" ]; then
+		procd_set_param env $core_env
+	fi
+	procd_set_param limits nofile="65535 65535"
+	procd_set_param respawn 3600 5 5
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+
+	mkdir -p "$RUNTIME_DIR"
+	(
+		exec 5>&- 6>&- 7>&- 8>&- 9>&- </dev/null >/dev/null 2>&1
+		if ( exec 1000>&- ); then
+			exec 1000>&-
+			exec "$PROG_CTL" post-up
+		elif [ -x /bin/busybox ]; then
+			exec /bin/busybox ash -c 'exec 1000>&-; exec "$@"' -- "$PROG_CTL" post-up
+		elif [ -x /bin/bash ]; then
+			exec /bin/bash -c 'exec 1000>&-; exec "$@"' -- "$PROG_CTL" post-up
+		else
+			exec "$PROG_CTL" post-up
+		fi
+	) &
+}
+
+stop_service() {
+	kill_stale_postup
+	"$PROG_CTL" down >/dev/null 2>&1 || true
+}
+
+reload_service() {
+	stop
+	wait_core_stopped
+	start
+}
+
+service_stopped() {
+	wait_core_stopped
+	"$PROG_CTL" flush-mem >/dev/null 2>&1 || true
+	procd_open_service "$(basename "${basescript:-$initscript}")" "$initscript"
+	service_triggers
+	procd_close_service
+}
+
+service_triggers() {
+	procd_add_reload_trigger "prism_sb"
+}
