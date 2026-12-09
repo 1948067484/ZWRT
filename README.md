@@ -75,6 +75,8 @@
 | **`luci-app-zte-iptv`**<br>*(含 `zte-iptv-omcproxy`、`zte-iptv-msd`)* | `package/zte/` | ZTE 专用 IPTV 管理：支持纯二层桥接（联动 `D-13 v2` 硬件加速）、纯 `fw4` IGMPv2/v3 & MLDv2 组播代理、以及组播/FCC/RTSP 转 HTTP 单播（MSD Hub） |
 | **`luci-app-prism`** | `package/fxfall/luci-app-prism` | 轻量级透明代理路由与 NPU TUN 直通控制器，支持大陆 CIDR 分流（保活硬件流表）、预留内存 Fake-IP 持久化及 NPU/SEC 状态监控 |
 | **`luci-app-prism-sb`** / **`sing-box-zte-core`** | `package/fxfall/luci-app-prism-sb`、`package/fxfall/sing-box-zte-core` | Prism 的 sing-box 版本，带订阅转换、广告/CN 节点过滤、NPU TUN 直通与 aarch64 预编译核心 |
+| **`luci-app-wol`** / `etherwake` | `feeds/luci`、`feeds/packages` | Wake-on-LAN 网络唤醒：通过路由器向局域网设备发送魔术包 |
+| **`luci-app-ddns-go`** / `ddns-go` | `feeds/luci`、`feeds/packages` | DDNS-Go 动态域名客户端，支持阿里云、Cloudflare、DNSPod、华为云等后端 |
 | **`luci-app-flowproxy`** | `package/fxfall/luci-app-flowproxy` | FlowProxy 流量分流管理界面 |
 | **`dae`** | `package/network/services/dae` | eBPF 高性能透明代理服务（v2.1.1） |
 | **`mcfast`** | `package/network/services/mcfast` | 基于 eBPF 的组播入口快速转发服务 |
