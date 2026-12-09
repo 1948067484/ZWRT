@@ -1,0 +1,148 @@
+#!/bin/sh
+# Shared helpers for the G7615AV5 second-stage iBoot.
+#
+# This runs inside the iBoot initramfs.  It never writes the vendor u-boot
+# partition; all flash writes are delegated to OpenWrt's sysupgrade.
+
+IBOOT_ROOTFS=/mnt/rootfs
+IBOOT_IMAGE=/boot/Image.gz
+IBOOT_DTB=/boot/fdt
+IBOOT_IMAGE_TMP=/tmp/iboot-main-Image
+IBOOT_DTB_TMP=/tmp/iboot-main.dtb
+
+iboot_msg() {
+	echo "[iBoot] $*"
+}
+
+iboot_mtd_index() {
+	# /proc/mtd: mtd0: 00300000 00020000 "u-boot"
+	awk -v name="$1" '$4 == "\"" name "\"" { sub("mtd", "", $1); sub(":", "", $1); print $1 }' /proc/mtd 2>/dev/null | head -n1
+}
+
+iboot_ubi_attach() {
+	local idx="$1"
+
+	[ -n "$idx" ] || return 1
+	[ -e /dev/ubi0 ] && return 0
+	ubiattach -m "$idx" -d 0 >/tmp/iboot-ubiattach.log 2>&1
+}
+
+iboot_mount_rootfs() {
+	local idx n
+
+	if grep -q " $IBOOT_ROOTFS " /proc/mounts 2>/dev/null; then
+		return 0
+	fi
+
+	idx="$(iboot_mtd_index ubi)"
+	iboot_ubi_attach "$idx" || true
+
+	mkdir -p "$IBOOT_ROOTFS"
+
+	# UBI volume ids are not guaranteed to be 0 after a reflash.  Try the
+	# known rootfs volume first, then scan the first few volumes.
+	for n in 0 1 2 3 4 5; do
+		[ -e "/dev/ubi0_$n" ] || continue
+		ubiblock --create "/dev/ubi0_$n" >/dev/null 2>&1 || true
+	done
+
+	for n in 0 1 2 3 4 5; do
+		[ -e "/dev/ubiblock0_$n" ] || continue
+		if mount -t squashfs -o ro "/dev/ubiblock0_$n" "$IBOOT_ROOTFS" 2>/dev/null; then
+			iboot_msg "rootfs mounted from /dev/ubiblock0_$n"
+			return 0
+		fi
+	done
+
+	iboot_msg "failed to mount the UBI rootfs"
+	return 1
+}
+
+iboot_umount_rootfs() {
+	grep -q " $IBOOT_ROOTFS " /proc/mounts 2>/dev/null && umount "$IBOOT_ROOTFS" 2>/dev/null
+}
+
+iboot_main_ready() {
+	[ -s "$IBOOT_IMAGE" ] && [ -s "$IBOOT_DTB" ]
+}
+
+iboot_prepare_main() {
+	if ! iboot_main_ready; then
+		iboot_mount_rootfs || return 1
+		[ -s "$IBOOT_ROOTFS$IBOOT_IMAGE" ] || {
+			iboot_msg "main kernel missing: $IBOOT_ROOTFS$IBOOT_IMAGE"
+			return 1
+		}
+		[ -s "$IBOOT_ROOTFS$IBOOT_DTB" ] || {
+			iboot_msg "main DTB missing: $IBOOT_ROOTFS$IBOOT_DTB"
+			return 1
+		}
+
+		gzip -dc "$IBOOT_ROOTFS$IBOOT_IMAGE" > "$IBOOT_IMAGE_TMP" || {
+			iboot_msg "failed to decompress the main kernel"
+			return 1
+		}
+		cp "$IBOOT_ROOTFS$IBOOT_DTB" "$IBOOT_DTB_TMP"
+	else
+		gzip -dc "$IBOOT_IMAGE" > "$IBOOT_IMAGE_TMP" || {
+			iboot_msg "failed to decompress the built-in main kernel"
+			return 1
+		}
+		cp "$IBOOT_DTB" "$IBOOT_DTB_TMP"
+	fi
+
+	[ -s "$IBOOT_IMAGE_TMP" ] && [ -s "$IBOOT_DTB_TMP" ]
+}
+
+iboot_cmdline() {
+	local cmdline token
+
+	cmdline="console=ttyAMA0,115200n8"
+	for token in $(cat /proc/cmdline 2>/dev/null); do
+		case "$token" in
+			mem=*|panic=*|loglevel=*|earlycon*|keep_bootcon|initcall_debug)
+				cmdline="$cmdline $token"
+				;;
+		esac
+	done
+
+	# The rootfs is the ubiblock created from the "rootfs" UBI volume by
+	# OpenWrt's linux,ubi auto-attach patch.  rootfs_data is picked up by
+	# fstools after the kernel starts.
+	echo "$cmdline ubi.mtd=ubi root=/dev/ubiblock0_0 rootfstype=squashfs rootwait rw"
+}
+
+iboot_boot_main() {
+	local cmdline kexec_bin
+
+	kexec_bin="$(command -v kexec || true)"
+	[ -n "$kexec_bin" ] || {
+		iboot_msg "kexec binary not found"
+		return 1
+	}
+
+	iboot_msg "preparing the main kernel"
+	iboot_prepare_main || return 1
+	cmdline="$(iboot_cmdline)"
+
+	iboot_msg "kexec: $cmdline"
+	"$kexec_bin" -l "$IBOOT_IMAGE_TMP" --dtb="$IBOOT_DTB_TMP" \
+		--command-line="$cmdline" >/tmp/iboot-kexec.log 2>&1 || {
+		"$kexec_bin" --kexec-file-syscall -l "$IBOOT_IMAGE_TMP" \
+			--dtb="$IBOOT_DTB_TMP" --command-line="$cmdline" -S \
+			>>/tmp/iboot-kexec.log 2>&1 || {
+			iboot_msg "kexec load failed:"
+			cat /tmp/iboot-kexec.log
+			return 1
+		}
+	}
+
+	iboot_msg "starting the main kernel"
+	"$kexec_bin" -e || {
+		iboot_msg "kexec -e failed:"
+		cat /tmp/iboot-kexec.log
+		return 1
+	}
+
+	return 1
+}

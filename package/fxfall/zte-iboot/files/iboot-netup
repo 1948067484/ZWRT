@@ -1,0 +1,29 @@
+#!/bin/sh
+# Bring up a minimal LAN bridge for the iBoot web UI.
+# LAN1 (2.5G) and LAN2-LAN4 (1G) are bridged; the FTTR mini-OLT port
+# (lan5) is deliberately left alone.
+
+IP_BIN="$(command -v ip || echo /sbin/ip)"
+BRIDGE=br-iboot
+ADDR=192.168.1.1
+
+"$IP_BIN" link show "$BRIDGE" >/dev/null 2>&1 || {
+	"$IP_BIN" link add "$BRIDGE" type bridge 2>/dev/null || exit 1
+}
+
+for port in lan1 lan2 lan3 lan4; do
+	"$IP_BIN" link show "$port" >/dev/null 2>&1 || continue
+	"$IP_BIN" link set "$port" up 2>/dev/null || true
+	"$IP_BIN" link set "$port" master "$BRIDGE" 2>/dev/null || true
+done
+
+"$IP_BIN" link set "$BRIDGE" up 2>/dev/null || true
+"$IP_BIN" addr show dev "$BRIDGE" 2>/dev/null | grep -q "$ADDR" || \
+	"$IP_BIN" addr add "$ADDR/24" dev "$BRIDGE" 2>/dev/null || true
+
+# Optional DHCP for clients that do not use a static address.
+if command -v udhcpd >/dev/null 2>&1; then
+	udhcpd -f /etc/udhcpd.conf >/tmp/iboot-udhcpd.log 2>&1 &
+fi
+
+echo "[iBoot] network: $BRIDGE $ADDR/24"

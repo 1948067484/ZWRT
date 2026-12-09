@@ -109,29 +109,21 @@ jobs:
             echo "CONFIG_TARGET_zte=y"
             echo "CONFIG_TARGET_zte_zx279133=y"
             echo "CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615av5=y"
+            echo "CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615av5_iboot=y"
+            echo "CONFIG_TARGET_PER_DEVICE_ROOTFS=y"
             echo "CONFIG_TARGET_ROOTFS_SQUASHFS=y"
             echo "CONFIG_TARGET_ROOTFS_INITRAMFS=y"
+            echo "CONFIG_KERNEL_KEXEC=y"
             echo "CONFIG_CCACHE=y"
 
-            # 显式选中 MT7916 厂商闭源驱动栈，避免只依赖 DEVICE_PACKAGES 的隐式带入
-            echo "CONFIG_PACKAGE_kmod-zte-mt7916-mtwifi=y"
-            echo "CONFIG_PACKAGE_zte-mtwifi-support=y"
-            echo "CONFIG_PACKAGE_luci-app-zte-mtwifi=y"
-            echo "CONFIG_PACKAGE_luci-i18n-zte-mtwifi-zh-cn=y"
-            echo "CONFIG_PACKAGE_kmod-zte-npu=y"
-
-            # Prism SB（sing-box 版）及独立核心；不要同时启用 mihomo 版 Prism
-            echo "CONFIG_PACKAGE_sing-box-zte-core=y"
-            echo "CONFIG_PACKAGE_luci-app-prism-sb=y"
+            # 普通固件的包全部放在 DEVICE_PACKAGES 里；per-device rootfs
+            # 保证 iBoot 镜像只带最小恢复环境，不会把 Prism/DDNS 等塞进
+            # 16 MiB kernel 槽。
+            echo "# CONFIG_PACKAGE_sing-box-zte-core is not set"
+            echo "# CONFIG_PACKAGE_luci-app-prism-sb is not set"
             echo "# CONFIG_PACKAGE_luci-app-prism is not set"
-
-            # 网络工具：Wake-on-LAN 与 DDNS-Go
-            echo "CONFIG_PACKAGE_etherwake=y"
-            echo "CONFIG_PACKAGE_luci-app-wol=y"
-            echo "CONFIG_PACKAGE_luci-i18n-wol-zh-cn=y"
-            echo "CONFIG_PACKAGE_ddns-go=y"
-            echo "CONFIG_PACKAGE_luci-app-ddns-go=y"
-            echo "CONFIG_PACKAGE_luci-i18n-ddns-go-zh-cn=y"
+            echo "# CONFIG_PACKAGE_kmod-zte-mt7916-mtwifi is not set"
+            echo "# CONFIG_PACKAGE_kmod-zte-npu is not set"
 
             # 不要同时选开源 mt76/mac80211 的 MT7915 驱动，二者与厂商 mtwifi 冲突
             echo "# CONFIG_PACKAGE_kmod-mt7915e is not set"
