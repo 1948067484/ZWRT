@@ -1,0 +1,25 @@
+From: ZWRT <dev@zwrt.local>
+Subject: [PATCH] mt7915: fall back to staged default EEPROM on ZTE boards without a DT node
+
+ZTE ZX279133 boards keep the MT7916 factory calibration inside a JFFS2
+"wlan" partition.  There is no raw MTD eeprom node for mt76, so
+mt76_eeprom_init() returns success with an empty buffer and the driver
+then tries to read the full calibration from efuse.  On these boards the
+efuse only contains a small identity block, so probe can fail before
+mt7915_eeprom_load_default() is reached.
+
+Force the default-firmware path when the PCI device has no OF node.  The
+zte-mtwifi-support preinit hook stages the extracted 4 KiB EEPROM slice as
+/lib/firmware/mediatek/mt7916_eeprom.bin before mt7915e is loaded.
+
+--- a/mt7915/eeprom.c
++++ b/mt7915/eeprom.c
+@@ -129,7 +129,7 @@
+ 	if (ret < 0)
+ 		return ret;
+ 
+-	if (ret) {
++	if (ret || !dev->mt76.dev->of_node) {
+ 		dev->flash_mode = true;
+ 	} else {
+ 		u8 free_block_num;

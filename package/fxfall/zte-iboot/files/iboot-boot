@@ -1,6 +1,0 @@
-#!/bin/sh
-# One-shot main-kernel boot helper, also usable from a serial shell.
-. /usr/sbin/iboot-common
-
-iboot_boot_main
-exit $?
