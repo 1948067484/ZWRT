@@ -1263,7 +1263,7 @@ EOF
 	fi
 
 	printf '  nameserver-policy:\n' >> "$out"
-	printf '    "+.msftconnecttest.com,+.msftncsi.com,ntp.*.com,time.*.com":\n' >> "$out"
+	printf '    "+.msftconnecttest.com,+.msftncsi.com,+.connectivitycheck.gstatic.com,+.captive.apple.com,+.ntp.org,ntp.*.com,time.*.com,time.*.gov,time.*.apple.com,+.stun.l.google.com,stun.*.*,stun.*.*.*":\n' >> "$out"
 	if [ "$has_cndns" -gt 0 ]; then
 		config_list_foreach config cn_dns append_yaml_direct_policy_item "$out"
 	else
@@ -2027,6 +2027,8 @@ emit_prism_nft_file() {
 		printf 'table inet prism\ndelete table inet prism\n\ntable inet prism {\n'
 		printf '\tset local_v4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\tauto-merge\n\t\telements = { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 }\n\t}\n'
 		printf '\tset local_v6 {\n\t\ttype ipv6_addr\n\t\tflags interval\n\t\tauto-merge\n\t\telements = { ::/128, ::1/128, fe80::/10, fd00::/8, ff00::/8 }\n\t}\n'
+		printf '\tset dynamic_direct_v4 {\n\t\ttype ipv4_addr\n\t\tsize 4096\n\t\tflags dynamic,timeout\n\t\ttimeout 30m\n\t}\n'
+		printf '\tset dynamic_direct_v6 {\n\t\ttype ipv6_addr\n\t\tsize 4096\n\t\tflags dynamic,timeout\n\t\ttimeout 30m\n\t}\n'
 
 		if [ -n "$ACL_LAN_V4" ]; then
 			printf '\tset acl_lan_v4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\tauto-merge\n\t\telements = { %s }\n\t}\n' "$ACL_LAN_V4"
@@ -2091,9 +2093,23 @@ emit_prism_nft_file() {
 		fi
 
 		printf '\tchain raw_prerouting {\n\t\ttype filter hook prerouting priority raw; policy accept;\n'
-		printf '\t\tiifname "%s" counter notrack\n\t}\n' "$CFG_TUN_DEV"
+		printf '\t\tiifname "%s" counter notrack\n' "$CFG_TUN_DEV"
+		if [ "$eff_mode" = "hybrid" ] && [ "$CFG_MODE" != "direct" ]; then
+			printf '\t\tiifname { %s } ip daddr %s ip daddr != 198.18.0.0/30 meta l4proto tcp tcp dport != 53 counter notrack\n' "$lan_set" "${CFG_FAKE4:-198.18.0.0/15}"
+			if [ "$CFG_IPV6" = "1" ] && [ -n "$CFG_FAKE6" ]; then
+				printf '\t\tiifname { %s } ip6 daddr %s ip6 daddr != fdfe:dcba:9876::/126 meta l4proto tcp tcp dport != 53 counter notrack\n' "$lan_set" "$CFG_FAKE6"
+			fi
+		fi
+		printf '\t}\n'
 		printf '\tchain raw_output {\n\t\ttype filter hook output priority raw; policy accept;\n'
-		printf '\t\toifname "%s" counter notrack\n\t}\n' "$CFG_TUN_DEV"
+		printf '\t\toifname "%s" counter notrack\n' "$CFG_TUN_DEV"
+		if [ "$eff_mode" = "hybrid" ] && [ "$CFG_MODE" != "direct" ]; then
+			printf '\t\tip saddr %s ip saddr != 198.18.0.0/30 meta l4proto tcp tcp sport != 53 counter notrack\n' "${CFG_FAKE4:-198.18.0.0/15}"
+			if [ "$CFG_IPV6" = "1" ] && [ -n "$CFG_FAKE6" ]; then
+				printf '\t\tip6 saddr %s ip6 saddr != fdfe:dcba:9876::/126 meta l4proto tcp tcp sport != 53 counter notrack\n' "$CFG_FAKE6"
+			fi
+		fi
+		printf '\t}\n'
 
 		printf '\tchain prerouting {\n\t\ttype filter hook prerouting priority mangle; policy accept;\n'
 		printf '\t\tiifname != { %s } return\n' "$lan_set"
@@ -2146,18 +2162,23 @@ emit_prism_nft_file() {
 		elif [ "$ACL_EFF_WAN_MODE" = "whitelist" ]; then
 			printf '\t\tjump wan_wl_mangle\n'
 		fi
+		printf '\t\tct mark %s meta mark set %s accept\n' "$FWMARK_HEX" "$FWMARK_HEX"
 		if [ "$ACL_EFF_WAN_MODE" != "whitelist" ] && [ "$CFG_BYPASS_CN" = "1" ] && [ "$CFG_MODE" != "global" ]; then
 			[ -s "$CFG_STORAGE/cn_ipv4.txt" ] && printf '\t\tip daddr @cn_v4 return\n'
 			[ "$CFG_IPV6" = "1" ] && [ -s "$CFG_STORAGE/cn_ipv6.txt" ] && printf '\t\tip6 daddr @cn_v6 return\n'
+		fi
+		if [ "$ACL_EFF_WAN_MODE" != "whitelist" ] && [ "$CFG_MODE" != "global" ]; then
+			printf '\t\tip daddr @dynamic_direct_v4 return\n'
+			[ "$CFG_IPV6" = "1" ] && printf '\t\tip6 daddr @dynamic_direct_v6 return\n'
 		fi
 		if [ "$eff_mode" = "hybrid" ]; then
 			printf '\t\tmeta nfproto ipv4 meta l4proto tcp tproxy ip to :%s meta mark set %s accept\n' "$CFG_TPROXY_PORT" "$TPROXY_FWMARK_HEX"
 			if [ "$CFG_IPV6" = "1" ]; then
 				printf '\t\tmeta nfproto ipv6 meta l4proto tcp tproxy ip6 to :%s meta mark set %s accept\n' "$CFG_TPROXY_PORT" "$TPROXY_FWMARK_HEX"
 			fi
-			printf '\t\tmeta l4proto { udp, icmp, ipv6-icmp } meta mark set %s\n' "$FWMARK_HEX"
+			printf '\t\tmeta l4proto { udp, icmp, ipv6-icmp } meta mark set %s ct mark set %s\n' "$FWMARK_HEX" "$FWMARK_HEX"
 		else
-			printf '\t\tmeta l4proto { tcp, udp, icmp, ipv6-icmp } meta mark set %s\n' "$FWMARK_HEX"
+			printf '\t\tmeta l4proto { tcp, udp, icmp, ipv6-icmp } meta mark set %s ct mark set %s\n' "$FWMARK_HEX" "$FWMARK_HEX"
 		fi
 		printf '\t}\n'
 
@@ -4233,7 +4254,9 @@ cmd_diag() {
 	ip rule list 2>&1 | grep -E "lookup $RT_TABLE|pref $RT_PREF" || echo '(none)'
 	printf '\n--- nftables table inet prism ---\n'
 	if nft_table_exists prism; then
-		nft -t list table inet prism 2>&1 | head -n 40
+		nft -t list table inet prism 2>&1 | head -n 56
+		printf 'dynamic_direct_v4 elements: %s\n' "$(nft list set inet prism dynamic_direct_v4 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | wc -l | tr -d ' ')"
+		printf 'dynamic_direct_v6 elements: %s\n' "$(nft list set inet prism dynamic_direct_v6 2>/dev/null | grep -oE 'timeout [0-9]+' | wc -l | tr -d ' ')"
 	else
 		echo '(table inet prism not loaded)'
 	fi
