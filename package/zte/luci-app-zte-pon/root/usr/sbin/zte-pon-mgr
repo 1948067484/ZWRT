@@ -351,10 +351,40 @@ normalize_pon_mode_name() {
 		0|epon|epon-1g|1gepon) printf 'epon' ;;
 		1|10gepon|10gepon_asym|10gepon-asym|epon-10g|xepon) printf '10gepon_asym' ;;
 		4|10gepon_sym|10gepon-sym) printf '10gepon_sym' ;;
-		6|gpon) printf 'gpon' ;;
+		6|gpon|2.5g-gpon) printf 'gpon' ;;
 		8|xgspon|xgs-pon) printf 'xgspon' ;;
 		7|xgpon|xg-pon|*) printf 'xgpon' ;;
 	esac
+}
+
+pon_mode_to_id() {
+	case "$(normalize_pon_mode_name "${1:-xgpon}")" in
+		epon) printf '0' ;;
+		10gepon_asym) printf '1' ;;
+		10gepon_sym) printf '4' ;;
+		gpon) printf '6' ;;
+		xgspon) printf '8' ;;
+		xgpon|*) printf '7' ;;
+	esac
+}
+
+sync_npu_pon_initial_mode() {
+	local mod_file="/etc/modules.d/32-zte-npu-pon"
+	local mode_id want_line cur_line
+
+	[ -f "$mod_file" ] || return 0
+	mode_id="$(pon_mode_to_id "${1:-xgpon}")"
+	if [ "$mode_id" = "7" ]; then
+		want_line="npu-pon"
+	else
+		want_line="npu-pon initial_mode=$mode_id"
+	fi
+	cur_line="$(head -n 1 "$mod_file" 2>/dev/null || true)"
+	if [ "$cur_line" != "$want_line" ]; then
+		( printf '%s\n' "$want_line" > "${mod_file}.tmp" && \
+			mv -f "${mod_file}.tmp" "$mod_file" ) 2>/dev/null || \
+			rm -f "${mod_file}.tmp" 2>/dev/null || true
+	fi
 }
 
 driver_current_pon_mode() {
@@ -402,11 +432,18 @@ apply_pon() {
 	fi
 
 	want_mode="$(normalize_pon_mode_name "$(uci -q get pon.main.mode || echo xgpon)")"
+	sync_npu_pon_initial_mode "$want_mode"
 	drv_mode="$(driver_current_pon_mode || true)"
 	if [ "$force_reinit" = "1" ] || { [ -n "$drv_mode" ] && [ "$drv_mode" != "$want_mode" ]; }; then
 		mode_switch=1
 		[ -x /etc/init.d/zte-pond ] && /etc/init.d/zte-pond stop 2>/dev/null || true
 		[ -n "$pon_dev" ] && ip link set dev "$pon_dev" down 2>/dev/null || true
+	fi
+
+	if [ "$force_reinit" = "1" ]; then
+		/usr/sbin/zte-ponctl apply --reinit
+	else
+		/usr/sbin/zte-ponctl apply
 	fi
 
 	if [ "$auto_cal" = "1" ] && [ -x /usr/sbin/zte-pon-calibrate ]; then
@@ -424,12 +461,6 @@ apply_pon() {
 				/usr/sbin/zte-pon-calibrate >/dev/null 2>&1 || true
 			fi
 		fi
-	fi
-
-	if [ "$force_reinit" = "1" ]; then
-		/usr/sbin/zte-ponctl apply --reinit
-	else
-		/usr/sbin/zte-ponctl apply
 	fi
 
 	[ -n "$pon_dev" ] && ip link set dev "$pon_dev" up 2>/dev/null || true

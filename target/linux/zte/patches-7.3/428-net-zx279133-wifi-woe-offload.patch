@@ -12609,7 +12609,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
  }
 --- a/drivers/net/ethernet/zte/zx279133-pon.c
 +++ b/drivers/net/ethernet/zte/zx279133-pon.c
-@@ -2410,10 +2410,7 @@
+@@ -2448,10 +2448,7 @@
  		return -ENODEV;
  
  	mutex_lock(&eth->np_ind_lock);
@@ -12621,7 +12621,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
  
  	ret = readl_poll_timeout_atomic(eth->base + ZX279133_USCH_IND_DONE,
  					status,
-@@ -2442,10 +2439,7 @@
+@@ -2480,10 +2477,7 @@
  		*val = readl(eth->base + ZX279133_USCH_IND_DATA);
  
  out_gate:
