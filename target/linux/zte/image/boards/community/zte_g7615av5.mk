@@ -10,11 +10,8 @@
 #    companion switch (SSP0 spi-cpha + 10GBASE-R UNI57 PPU D-19/D-20 offload)
 #    + 3x 1G + dual USB xHCI + 16-bit front-panel shift-register LEDs.
 #  - Upstream Combo PON (XG-PON/GPON/10G-EPON, GN28L95 BOSA on SoC I2C0).
-#  - MediaTek MT7916 DBDC Wi-Fi 6 (192 KiB JFFS2 0x7916 caldata in "wlan")
-#    driven by the open-source mt76/mt7915e stack with the ZWRT 0-CPU WOE
-#    patch. zte-mtwifi-support is kept only as a read-only caldata extractor;
-#    it stages /lib/firmware/mediatek/mt7916_eeprom.bin for mt7915e and does
-#    not load the closed-source mt_wifi driver.
+#  - MediaTek MT7916 DBDC Wi-Fi 6 (dual PCIe HIF 0x7906 + 0x790a, 4 KiB JFFS2
+#    0x7916 caldata in "wlan") via OpenWrt native mac80211/mt76 (kmod-mt7915e).
 
 define Device/zte_g7615av5
   $(Device/zte-xgpon-onu-nand-ubi)
@@ -28,7 +25,7 @@ define Device/zte_g7615av5
 	kmod-mt7915e \
 	kmod-mt7916-firmware \
 	wpad-openssl \
-	zte-mtwifi-support
+	zte-wlan-caldata
   SUPPORTED_DEVICES := zte,g7615av5 zte,zxhn-g7615av5
 endef
 TARGET_DEVICES += zte_g7615av5
