@@ -165,26 +165,3 @@
  	if (ret)
  		goto out_restore_gate;
  	value = readl(eth->base + 0x343f0);
---- a/drivers/net/phy/mxl-gpy.c
-+++ b/drivers/net/phy/mxl-gpy.c
-@@ -338,6 +338,20 @@
- static int gpy_config_init(struct phy_device *phydev)
- {
- 	int ret;
-+
-+	if (phydev->interface == PHY_INTERFACE_MODE_2500BASEX) {
-+		/*
-+		 * gpy_inband_caps(2500BASEX) reports only LINK_INBAND_DISABLE,
-+		 * so phylink skips phy_config_inband() on initial 2500BASE-X
-+		 * bring-up. Clear SGMII ANEN/ANRS right after gpy_soft_reset()
-+		 * so the PHY does not bring up a 10M/100M/1G SGMII link with
-+		 * ANEN=1 before phylink switches the host interface to SGMII.
-+		 */
-+		ret = phy_modify_mmd(phydev, MDIO_MMD_VEND1, VSPEC1_SGMII_CTRL,
-+				     VSPEC1_SGMII_ANEN_ANRS, 0);
-+		if (ret < 0)
-+			return ret;
-+	}
- 
- 	if (device_property_read_bool(&phydev->mdio.dev, "zte,led0-active-low")) {
- 		u16 led_cfg = FIELD_PREP(VSPEC1_LED_CON,
