@@ -302,7 +302,7 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +#endif /* _UAPI_LINUX_ZTE_PON_H */
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279133-pon.c
-@@ -0,0 +1,9058 @@
+@@ -0,0 +1,9042 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE ZX279133 Native Optical PON Driver (npu-pon.ko, ABI v2.0)
@@ -8992,37 +8992,21 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +		writel(0xffffffffU, pon->pon_base + 0x44);
 +		(void)readl(pon->pon_base + 0x44);
 +		if (zx279133_pon_mmio_ready(pon)) {
++			if (pon->pon_mode == ZTE_PON_MODE_GPON)
++				zx279133_pon_gpon_set_tx_enable(pon, false);
 +			writel(0x000001ff, pon->pon_base + 0x280054);
 +			writel(0x00000000, pon->pon_base + 0x280000);
 +		}
 +	}
 +	spin_unlock_irqrestore(&pon->irq_lock, flags);
-+	if (zx279133_pon_mmio_ready(pon)) {
-+		if (pon->pon_mode == ZTE_PON_MODE_XGPON ||
-+		    pon->pon_mode == ZTE_PON_MODE_XGSPON) {
-+			u32 v = readl(pon->pon_base + 0x58400);
-+
-+			writel(v & ~BIT(0), pon->pon_base + 0x58400);
-+			v = readl(pon->pon_base + 0x58004);
-+			writel(v & ~BIT(0), pon->pon_base + 0x58004);
-+			writel(0U, pon->pon_base + 0x5800c);
-+			writel(0xffffffffU, pon->pon_base + 0x58010);
-+			v = readl(pon->pon_base + 0x58000);
-+			writel(v & ~0x1fU, pon->pon_base + 0x58000);
-+		} else if (pon->pon_mode == ZTE_PON_MODE_GPON) {
-+			u32 v;
-+
-+			zx279133_pon_gpon_set_tx_enable(pon, false);
-+			writel(0x1ffU, pon->pon_base + 0x80004);
-+			writel(0x1ffU, pon->pon_base + 0x80000);
-+			writel(0U, pon->pon_base + 0x90000);
-+			v = readl(pon->pon_base + 0x84000);
-+			writel(v & ~BIT(0), pon->pon_base + 0x84000);
-+		} else if (zx279133_pon_mode_is_epon(pon->pon_mode)) {
-+			zx279133_pon_epon_set_connect(pon, false);
-+		}
-+		zx279133_pon_serdes_isolate(pon);
-+	}
++	/*
++	 * Do not soft-reset the active PON MAC (e.g. XGMAC +0x58000) or clear
++	 * PON SerDes clock enable (+0x54 BIT(0)) via zx279133_pon_serdes_isolate()
++	 * during rmmod/shutdown: without a subsequent PON PLL reset/re-init,
++	 * gating the active PON MAC/SerDes clock domain while pon_route=1
++	 * hard-hangs ZX279133 (breaking rmmod npu-pon, reboot, and sysupgrade).
++	 * Mode-switch isolation in zx279133_pon_hw_init() remains intact.
++	 */
 +	zx279133_pon_epon_usch_quiesce(pon, false);
 +	zx279133_pon_set_tx_power(pon, false);
 +	mutex_unlock(&pon->eth->datapath_lock);
