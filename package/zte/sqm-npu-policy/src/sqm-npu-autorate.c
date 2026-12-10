@@ -43,7 +43,6 @@
 #define STATE_TMP_PATH			"/var/run/sqm-npu-autorate.state.tmp"
 #define GUARD_FLAG_PATH			"/var/run/sqm-npu-mac-guard.enable"
 #define HIST_FLAG_PATH			"/var/run/sqm-npu-hist.flag"
-#define HIST_LOCK_PATH			"/etc/sqm-npu/history/.zbh.lock"
 
 #define MAX_PORTS			8
 #define MAX_REFLECTORS			8
@@ -196,28 +195,30 @@ struct hist_flush_state {
 	bool     pre_midnight_done;
 };
 
-static void invoke_hist_flush(bool force)
+static void invoke_hist_flush(bool force, bool if_active)
 {
+	char *av[6];
+	int ac = 0;
+
 #ifdef ZTE_CORE_MULTICALL
-	if (force) {
-		char *av[] = { "sqm-npu-ctl", "hist-flush", "--force", "--quiet", NULL };
-		(void)sqm_npu_ctl_main(4, av);
-	} else {
-		char *av[] = { "sqm-npu-ctl", "hist-flush", "--quiet", NULL };
-		(void)sqm_npu_ctl_main(3, av);
-	}
+	av[ac++] = "sqm-npu-ctl";
+#else
+	av[ac++] = "/usr/sbin/sqm-npu-ctl";
+#endif
+	av[ac++] = "hist-flush";
+	if (force)
+		av[ac++] = "--force";
+	if (if_active)
+		av[ac++] = "--if-active";
+	av[ac++] = "--quiet";
+	av[ac] = NULL;
+
+#ifdef ZTE_CORE_MULTICALL
+	(void)sqm_npu_ctl_main(ac, av);
 #else
 	pid_t pid = fork();
 	if (pid == 0) {
-		if (force) {
-			char *av[] = { "/usr/sbin/sqm-npu-ctl", "hist-flush",
-				       "--force", "--quiet", NULL };
-			execv(av[0], av);
-		} else {
-			char *av[] = { "/usr/sbin/sqm-npu-ctl", "hist-flush",
-				       "--quiet", NULL };
-			execv(av[0], av);
-		}
+		execv(av[0], av);
 		_exit(127);
 	} else if (pid > 0) {
 		int st = 0;
@@ -244,42 +245,24 @@ static void maybe_flush_mac_history(struct hist_flush_state *hs, bool force)
 {
 	uint64_t now_ns = monotonic_ns();
 
+	if (force) {
+		/*
+		 * Delegate the HIST_FLAG_PATH check + flush atomically to
+		 * `sqm-npu-ctl hist-flush --force --if-active` so both multicall
+		 * and standalone builds acquire locks in canonical order
+		 * (ctl.lock -> hist.lock) without AB-BA deadlock or premature unlock.
+		 */
+		invoke_hist_flush(true, true);
+		hs->last_flush_ns = now_ns;
+		return;
+	}
+
 #ifdef ZTE_CORE_MULTICALL
 	char flag_rel[384];
 	const char *flag_path = zc_rel_path(HIST_FLAG_PATH, flag_rel, sizeof(flag_rel));
 #else
 	const char *flag_path = HIST_FLAG_PATH;
 #endif
-	if (force) {
-		/*
-		 * Synchronize with cmd_stop_policy() under .zbh.lock and re-verify
-		 * HIST_FLAG_PATH so shutdown SIGTERM + stop never double-flushes.
-		 */
-#ifdef ZTE_CORE_MULTICALL
-		int ltok = sqm_hist_lock_acquire();
-		if (access(flag_path, F_OK) == 0) {
-			invoke_hist_flush(true);
-			hs->last_flush_ns = now_ns;
-		}
-		sqm_hist_lock_release(ltok);
-#else
-		int lfd = open(HIST_LOCK_PATH, O_RDWR | O_CLOEXEC);
-		if (lfd >= 0) {
-			while (flock(lfd, LOCK_EX) != 0 && errno == EINTR)
-				;
-		}
-		bool still_active = (access(flag_path, F_OK) == 0);
-		if (lfd >= 0) {
-			(void)flock(lfd, LOCK_UN);
-			close(lfd);
-		}
-		if (still_active) {
-			invoke_hist_flush(true);
-			hs->last_flush_ns = now_ns;
-		}
-#endif
-		return;
-	}
 
 	if (!hist_clock_is_synced())
 		return;
@@ -334,7 +317,7 @@ static void maybe_flush_mac_history(struct hist_flush_state *hs, bool force)
 	}
 
 	if (do_flush) {
-		invoke_hist_flush(do_force);
+		invoke_hist_flush(do_force, true);
 		hs->last_flush_ns = now_ns;
 	}
 }
