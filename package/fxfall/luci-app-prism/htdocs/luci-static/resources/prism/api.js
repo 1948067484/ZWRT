@@ -342,8 +342,17 @@ function validateHttpUrlOpt(section_id, value) {
 	if (!value || String(value).trim() === '')
 		return true;
 	var s = String(value).trim();
-	if (!/^https?:\/\/[^\s'"\\$`;&|<>]+$/.test(s))
+	if (!/^https?:\/\/[^/?#\s\x00-\x1f\x7f'"\\$`;|<>][^\s\x00-\x1f\x7f'"\\$`;|<>]*$/.test(s))
 		return _('请输入有效的 http:// 或 https:// 地址，且不得包含空格或特殊控制字符');
+	if (typeof URL === 'function') {
+		try {
+			var parsed = new URL(s);
+			if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname)
+				return _('请输入有效的 http:// 或 https:// 地址，且不得包含空格或特殊控制字符');
+		} catch (e) {
+			return _('请输入有效的 http:// 或 https:// 地址，且不得包含空格或特殊控制字符');
+		}
+	}
 	return true;
 }
 

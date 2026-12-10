@@ -420,7 +420,7 @@ load_uci_cfg() {
 safe_core_target_path() {
 	local p="${1:-$CFG_CORE_PATH}"
 	case "$p" in
-		''|*..*|*/|*[\'\"\\\$\`\;\&\|\<\>[[:space:]]]*) return 1 ;;
+		''|*..*|*/|*[\'\"\\\$\`\;\&\|\<\>[:space:][:cntrl:]]*) return 1 ;;
 		/etc/prism/*|/usr/bin/*|/usr/sbin/*|/opt/*|/tmp/*)
 			printf '%s\n' "$p"
 			return 0
@@ -433,7 +433,7 @@ safe_profile_target_path() {
 	local p="${1:-}"
 	[ -n "$p" ] || p="${CFG_PROFILE:-/etc/prism/profiles/default.yaml}"
 	case "$p" in
-		''|*..*|*/|*[\'\"\\\$\`\;\&\|\<\>[[:space:]]]*) return 1 ;;
+		''|*..*|*/|*[\'\"\\\$\`\;\&\|\<\>[:space:][:cntrl:]]*) return 1 ;;
 		/etc/prism/*)
 			printf '%s\n' "$p"
 			return 0
@@ -496,8 +496,11 @@ normalize_github_proxy() {
 		*) return 1 ;;
 	esac
 	case "$p" in
-		*[\'\"\\\$\`\;\&\|\<\>[[:space:]]]*) return 1 ;;
+		*[\'\"\\\$\`\;\|\<\>[:space:][:cntrl:]]*) return 1 ;;
 	esac
+	if ! printf '%s\n' "$p" | grep -Eq '^https?://[^/?#]+'; then
+		return 1
+	fi
 	printf '%s\n' "$p"
 	return 0
 }
@@ -507,13 +510,13 @@ normalize_http_url() {
 	u="$(printf '%s' "$u" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
 	[ -n "$u" ] || return 1
 	case "$u" in
-		http:*|https:*) ;;
+		http://*|https://*) ;;
 		*) return 1 ;;
 	esac
 	case "$u" in
-		*[\'\"\\\$\`\;\&\|\<\>[[:space:]]]*) return 1 ;;
+		*[\'\"\\\$\`\;\|\<\>[:space:][:cntrl:]]*) return 1 ;;
 	esac
-	if ! printf '%s\n' "$u" | grep -Eq '^https?://[^/]+'; then
+	if ! printf '%s\n' "$u" | grep -Eq '^https?://[^/?#]+'; then
 		return 1
 	fi
 	printf '%s\n' "$u"
@@ -597,7 +600,7 @@ normalize_acl_cidr_token() {
 	raw="$(printf '%s' "$raw" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
 	[ -n "$raw" ] || return 1
 	case "$raw" in
-		*[\'\"\\\$\`\;\&\|\<\>[[:space:]]]*) return 1 ;;
+		*[\'\"\\\$\`\;\&\|\<\>[:space:][:cntrl:]]*) return 1 ;;
 		*/*/*|/*|*/) return 1 ;;
 	esac
 	if printf '%s' "$raw" | grep -q ':'; then
@@ -762,8 +765,8 @@ fetch_url() {
 	case "$read_to" in ''|*[!0-9]*) read_to=90 ;; esac
 	rm -f "$out"
 	if command -v curl >/dev/null 2>&1; then
-		if curl --noproxy '*' --location --max-redirs 10 --fail --silent --show-error \
-			--connect-timeout 15 --max-time "$read_to" -A "$ua" "$url" -o "$out"; then
+		if curl --noproxy '*' --globoff --location --max-redirs 10 --fail --silent --show-error \
+			--connect-timeout 15 --max-time "$read_to" -A "$ua" -o "$out" -- "$url"; then
 			return 0
 		fi
 		rm -f "$out"
@@ -2694,10 +2697,15 @@ cmd_update_sub() {
 		json_error "subscription URL is empty"
 		return 1
 	}
+	local sub_url=""
+	if ! sub_url="$(normalize_http_url "$CFG_SUB_URL")"; then
+		json_error "invalid subscription URL (must start with http:// or https://)"
+		return 1
+	fi
 	mkdir -p "$RUNTIME_DIR" "$(dirname "$CFG_PROFILE")"
 	local tmp="$RUNTIME_DIR/sub.dl.tmp.$$" fmt
 	fmt="$(detect_profile_format "$CFG_PROFILE")"
-	if ! fetch_url "$CFG_SUB_URL" "$tmp" "$CFG_SUB_UA"; then
+	if ! fetch_url "$sub_url" "$tmp" "$CFG_SUB_UA"; then
 		rm -f "$tmp"
 		json_error "download failed"
 		return 1
@@ -3001,9 +3009,8 @@ cmd_update_geodata() {
 	mkdir -p "$RUNTIME_DIR" "$CFG_STORAGE/geodata"
 
 	if [ "$CFG_CORE_TYPE" = "singbox" ] || [ "$req_mode" = "srs" ]; then
-		local srs_items="geoip-cn.srs|${EFF_SRS_GEOIP_URL} geosite-cn.srs|${EFF_SRS_GEOSITE_URL}"
 		local item name url tmp ok_cnt=0 fail_list="" geo_sz=0 site_sz=0
-		for item in $srs_items; do
+		for item in "geoip-cn.srs|${EFF_SRS_GEOIP_URL}" "geosite-cn.srs|${EFF_SRS_GEOSITE_URL}"; do
 			name="${item%%|*}"
 			url="${item#*|}"
 			tmp="$RUNTIME_DIR/${name}.tmp.$$"
@@ -3048,13 +3055,13 @@ cmd_update_geodata() {
 			"$RUNTIME_DIR/geoip.dat" "$RUNTIME_DIR/GeoIP.dat" "$RUNTIME_DIR/geoip-lite.metadb" 2>/dev/null || true
 	fi
 
-	local items="${EFF_GEOIP_FILE}|${EFF_GEOIP_URL}"
+	set -- "${EFF_GEOIP_FILE}|${EFF_GEOIP_URL}"
 	if [ "$req_mode" = "all" ] || [ -n "$CFG_GEOSITE_URL" ] || profile_uses_geosite "$CFG_PROFILE"; then
-		items="$items GeoSite.dat|${EFF_GEOSITE_URL}"
+		set -- "$@" "GeoSite.dat|${EFF_GEOSITE_URL}"
 	fi
 
 	local item name url tmp ok_cnt=0 fail_list="" geo_sz=0 site_sz=0
-	for item in $items; do
+	for item in "$@"; do
 		name="${item%%|*}"
 		url="${item#*|}"
 		tmp="$RUNTIME_DIR/${name}.tmp.$$"
