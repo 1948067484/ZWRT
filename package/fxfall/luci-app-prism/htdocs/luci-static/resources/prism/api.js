@@ -145,8 +145,8 @@ var CHN4_PRESETS = [
 ];
 
 var CHN6_PRESETS = [
-	[ mkUrl('https', [ 'testingcf', 'jsdelivr', 'net' ], '/gh/herrbischoff/country-ip-blocks@master/ipv6/cn.cidr'), 'Regional IPv6 聚合前缀表（默认 CDN）' ],
-	[ mkUrl('https', [ 'raw', 'githubusercontent', 'com' ], '/herrbischoff/country-ip-blocks/master/ipv6/cn.cidr'), 'Regional IPv6 聚合前缀表（GitHub Raw）' ]
+	[ mkUrl('https', [ 'testingcf', 'jsdelivr', 'net' ], '/gh/mayaxcn/china-ip-list@master/chnroute_v6.txt'), 'mayaxcn IPv6 聚合前缀表（默认 CDN）' ],
+	[ mkUrl('https', [ 'raw', 'githubusercontent', 'com' ], '/mayaxcn/china-ip-list/master/chnroute_v6.txt'), 'mayaxcn IPv6 聚合前缀表（GitHub Raw）' ]
 ];
 
 function parseKvLine(raw) {
