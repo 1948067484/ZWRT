@@ -4,7 +4,6 @@
 
 #include "zte_core.h"
 
-#if defined(ZTE_CORE_ENABLE_PON) && ZTE_CORE_ENABLE_PON
 
 #include <ctype.h>
 #include <dirent.h>
@@ -1737,4 +1736,3 @@ out_cleanup:
 	return exit_rc;
 }
 
-#endif /* ZTE_CORE_ENABLE_PON */

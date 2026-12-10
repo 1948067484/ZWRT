@@ -616,10 +616,11 @@ int sqm_hist_lock_acquire(void);
 int sqm_hist_lock_acquire_shared(void);
 void sqm_hist_lock_release(int tok);
 
-/* Multi-call applet entry points */
+/* Multi-call applet entry points & shared WAN topology API */
 int npu_qos_main(int argc, char **argv);
 int zte_client_limits_main(int argc, char **argv);
 int zx279133_wan_ports_main(int argc, char **argv);
+void zc_collect_wan_phys_ports(struct zte_npu_wan_ports_req *req_out);
 bool zc_is_usb_wan_ifname(const char *ifname);
 void zc_sqm_append_mac_apps_cat_json(const struct zc_oaf_catalog *app_cat,
 				     const struct sqm_hist_mac *mr,
