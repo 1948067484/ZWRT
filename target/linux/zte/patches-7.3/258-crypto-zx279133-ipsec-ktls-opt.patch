@@ -53,7 +53,7 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
  module_param(sec_arena_kb, uint, 0644);
  MODULE_PARM_DESC(sec_arena_kb, "Default per-fd WC mmap arena size in KiB (default: 1024, range: 64..4096)");
 +module_param(bounce_slots, uint, 0444);
-+MODULE_PARM_DESC(bounce_slots, "Pre-allocated PD0 split DMA bounce pool slots of 20 KiB each (default: 128, 0 to disable)");
++MODULE_PARM_DESC(bounce_slots, "Pre-allocated PD0 split DMA bounce pool slots of 20 KiB each (default: 128, 0 to disable, range: 16..256)");
  module_param(force_mux_pd0, bool, 0444);
  MODULE_PARM_DESC(force_mux_pd0, "Force userspace /dev/crypto & /dev/zx279133-sec onto shared PD0 1Q-Mux at boot (default: false)");
  
@@ -66,10 +66,11 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
  	enum zx_req_kind kind;
  	enum zx_stat_id stat_id;
  	u8 dir;
-@@ -482,6 +497,19 @@
+@@ -481,6 +496,19 @@
+ 	struct zx_slot_state *slots;
  	struct zx_slot_state drain_st[ZX_DRAIN_BATCH];
  	int drain_err[ZX_DRAIN_BATCH];
- 
++
 +	/* Pre-allocated PD0 split DMA bounce pool (WC src + cached dst) */
 +	spinlock_t bpool_lock;
 +	u8 *bpool_src_cpu;
@@ -82,10 +83,9 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
 +	u32 bpool_free_tail;
 +	u32 bpool_free_count;
 +	u32 bpool_total_slots;
-+
+ 
  	/* Userspace /dev/zx279133-sec queue state (PD1..PD3 dedicated or PD0 mux) */
  	spinlock_t pd1_lock;
- 	spinlock_t pd1_sess_lock;
 @@ -562,6 +590,13 @@
  	atomic64_t cdev_bytes;
  	atomic64_t cdev_errors;
@@ -152,10 +152,12 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
  }
  
  static inline bool zx_can_zerocopy_buf(const struct zx279133_ipsec_dev *priv,
-@@ -1060,6 +1131,26 @@
+@@ -1058,6 +1129,26 @@
+ 	    (IS_ALIGNED((unsigned long)hw_ptr, 16U) || priv->hw_unaligned_dma_ok))
+ 		return true;
  	return false;
- }
- 
++}
++
 +/*
 + * Non-coherent DMA_FROM_DEVICE writes into a caller-owned destination buffer
 + * MUST be cache-line aligned at both start and end. Otherwise dma_unmap_single
@@ -174,19 +176,17 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
 +	return IS_ALIGNED((unsigned long)va, align) &&
 +	       IS_ALIGNED(span, align) &&
 +	       (IS_ALIGNED((unsigned long)va, 16U) || priv->hw_unaligned_dma_ok);
-+}
-+
+ }
+ 
  static void zx_ipsec_queue_irq_set_enabled(struct zx279133_ipsec_dev *priv,
- 					   unsigned int q, bool en)
- {
-@@ -1460,15 +1551,186 @@
+@@ -1460,15 +1551,192 @@
  	put_unaligned_be32(hw->dst_phys, khb + 0x38);
  }
  
 +static inline bool zx_pd0_mux_active(const struct zx279133_ipsec_dev *priv)
 +{
 +	return unlikely(priv->sec_mux_pd0 &&
-+			(!priv->algs_registered ||
++			(!READ_ONCE(priv->algs_registered) ||
 +			 atomic_read(&priv->pd1_open_files) > 0 ||
 +			 atomic_read(&priv->cdev_open_files) > 0 ||
 +			 READ_ONCE(priv->pd0_mux_count) > 0));
@@ -227,7 +227,7 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
 +	priv->bpool_free_ring = NULL;
 +
 +	if (priv->bpool_src_cpu) {
-+		memset(priv->bpool_src_cpu, 0, priv->bpool_src_bytes);
++		memzero_explicit(priv->bpool_src_cpu, priv->bpool_src_bytes);
 +		dma_free_wc(priv->dev, priv->bpool_src_bytes,
 +			    priv->bpool_src_cpu, priv->bpool_src_dma);
 +		priv->bpool_src_cpu = NULL;
@@ -238,12 +238,13 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
 +
 +static void zx_bpool_init(struct zx279133_ipsec_dev *priv)
 +{
-+	unsigned int want = clamp_val(READ_ONCE(bounce_slots), 0U,
-+				      ZX_BOUNCE_POOL_MAX_SLOTS);
++	unsigned int want = READ_ONCE(bounce_slots);
 +	unsigned int n, i, built = 0;
 +
 +	if (!want || !priv->gcm_dual_dma_ok)
 +		return;
++
++	want = clamp_val(want, 16U, ZX_BOUNCE_POOL_MAX_SLOTS);
 +
 +	for (n = want; n >= 16U; n >>= 1) {
 +		size_t bytes = (size_t)n * ZX_BOUNCE_SLOT_SIZE;
@@ -347,6 +348,11 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
 +	unsigned long flags;
 +
 +	spin_lock_irqsave(&priv->bpool_lock, flags);
++	if (WARN_ON_ONCE(idx >= priv->bpool_total_slots ||
++			 priv->bpool_free_count >= priv->bpool_total_slots)) {
++		spin_unlock_irqrestore(&priv->bpool_lock, flags);
++		return;
++	}
 +	priv->bpool_free_ring[priv->bpool_free_tail] = idx;
 +	priv->bpool_free_tail++;
 +	if (priv->bpool_free_tail >= priv->bpool_total_slots)
@@ -373,7 +379,7 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
  {
  	void __iomem *desc_io = priv->ring_virt + (u32)slot_idx * ZX_DESC_STRIDE;
  	void __iomem *cstat_io = priv->ring_virt + ZX_CTX_STATIC_OFFSET +
-@@ -1482,19 +1744,9 @@
+@@ -1482,18 +1750,8 @@
  			(u32)slot_idx * ZX_CTX_DYNAMIC_SIZE;
  	u32 key_total = (u32)hw->cipher_key_len + (u32)hw->auth_key_len;
  	u32 src_phys = hw->src_phys;
@@ -381,7 +387,7 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
 -	u32 hw_depth = hw->dir ? priv->inflight_dec : priv->inflight_enc;
  	u8 desc[ZX_DESC_STRIDE];
  	u8 cstat[ZX_CTX_KEY_MAX];
- 
+-
 -	if (unlikely(key_total > ZX_CTX_KEY_MAX ||
 -		     hw->inline_aad_len > ZX_CTX_AAD_MAX ||
 -		     hw->iv_len > AES_BLOCK_SIZE))
@@ -389,21 +395,21 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
 -
 -	if (unlikely(hw_depth >= max_depth))
 -		return -EBUSY;
--
+ 
  	if (!hw->auth_key_len && hw->cipher_key &&
  	    (hw->cipher_key_len == 16U || hw->cipher_key_len == 32U)) {
- 		memcpy_toio(cstat_io, hw->cipher_key, hw->cipher_key_len);
-@@ -1535,23 +1787,45 @@
+@@ -1535,23 +1793,45 @@
  	zx_format_pd_khb(desc, pd_phys, cstat_phys, cdyn_phys, src_phys, hw);
  	memcpy_toio(desc_io, desc, sizeof(desc));
  
 +	/* Flush WC descriptor ring & WC bounce-pool writes before FIFO push */
  	wmb();
-+	return pd_phys;
-+}
- 
+-
 -	if (unlikely(priv->sec_mux_pd0))
 -		spin_lock(&priv->fifo0_lock);
++	return pd_phys;
++}
++
 +/*
 + * Queue 0 (PD0) submission for boot-time KAT callers holding priv->ring_lock.
 + */
@@ -445,7 +451,7 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
  
  	return 0;
  }
-@@ -1592,9 +1866,38 @@
+@@ -1592,9 +1872,38 @@
  		kfree(buf);
  }
  
@@ -484,7 +490,7 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
  	if (st->dual_dma) {
  		dma_unmap_single(priv->dev, st->dma_src, st->dma_src_len,
  				 DMA_TO_DEVICE);
-@@ -1610,39 +1913,68 @@
+@@ -1610,38 +1919,67 @@
  				const struct zx_slot_state *prep,
  				const struct zx_hw_desc_req *hw)
  {
@@ -536,8 +542,9 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
  	}
  	spin_unlock_irqrestore(&priv->ring_lock, flags);
 -	up_read(&priv->hw_reset_sem);
- 
+-
 -	if (ret) {
++
 +	if (unlikely(ret)) {
 +		up_read(&priv->hw_reset_sem);
  		if (ret == -EBUSY)
@@ -547,7 +554,7 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
 +		zx_release_slot_buf(priv, prep, true);
  		return ret;
  	}
- 
++
 +	/* Stage descriptor & WC ring writes lock-free outside ring_lock */
 +	pd_phys = zx_ipsec_stage_desc(priv, slot_idx, hw);
 +
@@ -562,11 +569,10 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
 +	wmb();
 +	spin_unlock_irqrestore(&priv->fifo0_lock, flags);
 +	up_read(&priv->hw_reset_sem);
-+
+ 
  	if (prep->stat_id < ZX_STAT_MAX)
  		atomic64_inc(&priv->stats[prep->stat_id].enqueued);
- 	return -EINPROGRESS;
-@@ -1723,9 +2055,18 @@
+@@ -1723,9 +2061,18 @@
  
  		if (!err) {
  			if (st->bounce_buf) {
@@ -588,7 +594,7 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
  				if (st->copy_len)
  					memcpy_to_sglist(req->dst, req->assoclen,
  							 (u8 *)st->bounce_buf + st->assoclen,
-@@ -1741,7 +2082,7 @@
+@@ -1741,7 +2088,7 @@
  						      req->assoclen);
  			}
  		}
@@ -597,7 +603,7 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
  		aead_request_complete(req, err);
  		break;
  	}
-@@ -1763,7 +2104,7 @@
+@@ -1763,7 +2110,7 @@
  		break;
  	}
  	default:
@@ -606,7 +612,7 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
  		break;
  	}
  
-@@ -1920,8 +2261,7 @@
+@@ -1920,8 +2267,7 @@
  				continue;
  			priv->drain_st[claimed] = priv->slots[idx];
  			priv->drain_err[claimed] = raw_err[i];
@@ -616,7 +622,7 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
  			zx_slot_free_locked(priv, idx, dir);
  			claimed++;
  		}
-@@ -2027,7 +2367,7 @@
+@@ -2027,7 +2373,7 @@
  	u32 done_off = dir ? ZX_CTRL_DONE_DEC(0) : ZX_CTRL_DONE_ENC(0);
  	u32 rem = count;
  
@@ -625,7 +631,7 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
  		while (rem > 0) {
  			u32 batch = min_t(u32, rem, ZX_DRAIN_BATCH);
  			u16 raw_idx[ZX_DRAIN_BATCH];
-@@ -2111,7 +2451,7 @@
+@@ -2111,7 +2457,7 @@
  	for (;;) {
  		u32 done_dec, done_enc;
  
@@ -634,7 +640,7 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
  			zx_drain_pd0_mux_ring(priv);
  
  		done_dec = readl(priv->ctrl_base + ZX_CTRL_DONE_DEC(0));
-@@ -3417,6 +3757,7 @@
+@@ -3417,6 +3763,7 @@
  				return -ENOMEM;
  			}
  			prep.dma_dst = prep.dma_src;
@@ -642,7 +648,7 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
  			zc_mapped = true;
  		} else if (req->src == req->dst) {
  			void *pay_va = zx_sg_contiguous_ptr(req->src,
-@@ -3436,6 +3777,7 @@
+@@ -3436,6 +3783,7 @@
  					return -ENOMEM;
  				}
  				prep.dma_dst = prep.dma_src;
@@ -650,7 +656,7 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
  				zc_mapped = true;
  			}
  		} else {
-@@ -3445,6 +3787,11 @@
+@@ -3445,6 +3793,11 @@
  			void *dst_pay_va = zx_sg_contiguous_ptr(req->dst,
  								sg_pay_off,
  								pay_out_len);
@@ -662,7 +668,7 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
  
  			if (src_pay_va && src_pay_va == dst_pay_va &&
  			    zx_sg_contiguous_ptr(req->dst, sg_pay_off,
-@@ -3464,12 +3811,9 @@
+@@ -3464,12 +3817,9 @@
  					return -ENOMEM;
  				}
  				prep.dma_dst = prep.dma_src;
@@ -677,13 +683,13 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
  				uintptr_t s_a = (uintptr_t)src_pay_va;
  				uintptr_t d_a = (uintptr_t)dst_pay_va;
  
-@@ -3500,11 +3844,120 @@
+@@ -3500,8 +3850,117 @@
  						memzero_explicit(j0, sizeof(j0));
  						return -ENOMEM;
  					}
 +					atomic64_inc(&priv->gcm_zc_dual);
-+					zc_mapped = true;
-+				}
+ 					zc_mapped = true;
+ 				}
 +			} else if (priv->gcm_dual_dma_ok && !src_ok && dst_ok &&
 +				   pay_in_len <= ZX_BOUNCE_SLOT_SIZE) {
 +				/*
@@ -758,11 +764,11 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
 +					prep.dma_dst = priv->bpool_dst_dma[bidx];
 +					prep.dma_dst_len = dst_sync;
 +					atomic64_inc(&priv->gcm_half_src_zc);
- 					zc_mapped = true;
- 				}
- 			}
- 		}
- 
++					zc_mapped = true;
++				}
++			}
++		}
++
 +		if (!zc_mapped && priv->gcm_dual_dma_ok &&
 +		    pay_in_len <= ZX_BOUNCE_SLOT_SIZE &&
 +		    pay_out_len <= ZX_BOUNCE_SLOT_SIZE) {
@@ -792,13 +798,10 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
 +				prep.dma_dst_len = dst_sync;
 +				atomic64_inc(&priv->gcm_pool_bounce);
 +				zc_mapped = true;
-+			}
-+		}
-+
- 		if (!zc_mapped) {
- 			gfp_t gfp = (req->base.flags & CRYPTO_TFM_REQ_MAY_SLEEP) ?
- 				    GFP_KERNEL : GFP_ATOMIC;
-@@ -3530,6 +3983,7 @@
+ 			}
+ 		}
+ 
+@@ -3530,6 +3989,7 @@
  				return -ENOMEM;
  			}
  			prep.dma_dst = prep.dma_src;
@@ -806,7 +809,7 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
  		}
  	} else {
  		unsigned int buf_len = aad_off + pay_span;
-@@ -3564,6 +4018,7 @@
+@@ -3564,6 +4024,7 @@
  		}
  		prep.dma_dst = prep.dma_src;
  		pay_buf_off = aad_off;
@@ -814,7 +817,7 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
  	}
  
  	hw.khb_flags = dir ? ZX_KHB_CIPHER_ONLY_DEC : ZX_KHB_CIPHER_ONLY_ENC;
-@@ -5069,6 +5524,11 @@
+@@ -5069,6 +5530,11 @@
  	init_waitqueue_head(&ufile->idle_wq);
  	filp->private_data = ufile;
  	atomic_inc(&priv->pd1_open_files);
@@ -826,7 +829,7 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
  	return 0;
  }
  
-@@ -5261,6 +5721,11 @@
+@@ -5261,6 +5727,11 @@
  	atomic_set(&cfile->active_ops, 0);
  	init_waitqueue_head(&cfile->idle_wq);
  	atomic_inc(&priv->cdev_open_files);
@@ -838,7 +841,7 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
  	return cfile;
  }
  
-@@ -8577,6 +9042,17 @@
+@@ -8577,6 +9048,17 @@
  		   READ_ONCE(force_mux_pd0));
  	seq_printf(s, "  pd0_slots_free : %u / %u (sw_enc=%u sw_dec=%u)\n",
  		   free_cnt, ZX_PD0_SLOTS, inf_enc, inf_dec);
@@ -856,7 +859,34 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
  	{
  		u32 q0_in_e = 0, q0_in_d = 0, q0_dn_e = 0, q0_dn_d = 0;
  		u32 q1_in_e = 0, q1_in_d = 0, q1_dn_e = 0, q1_dn_d = 0;
-@@ -8962,6 +9438,7 @@
+@@ -8853,7 +9335,7 @@
+ 		priv->ahash_reg_mask |= BIT(i);
+ 	}
+ 
+-	priv->algs_registered = true;
++	WRITE_ONCE(priv->algs_registered, true);
+ 	return 0;
+ 
+ err_ahash:
+@@ -8889,7 +9371,7 @@
+ {
+ 	unsigned int i;
+ 
+-	if (!priv->algs_registered)
++	if (!READ_ONCE(priv->algs_registered))
+ 		return;
+ 
+ 	for (i = 0; i < ARRAY_SIZE(zx_ahash_algs); i++) {
+@@ -8915,7 +9397,7 @@
+ 	priv->ahash_reg_mask = 0;
+ 	priv->aead_reg_mask = 0;
+ 	priv->skcipher_reg_mask = 0;
+-	priv->algs_registered = false;
++	WRITE_ONCE(priv->algs_registered, false);
+ }
+ 
+ static int zx279133_ipsec_probe(struct platform_device *pdev)
+@@ -8962,6 +9444,7 @@
  
  	spin_lock_init(&priv->ring_lock);
  	spin_lock_init(&priv->fifo0_lock);
@@ -864,7 +894,7 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
  	spin_lock_init(&priv->pd1_lock);
  	spin_lock_init(&priv->pd1_sess_lock);
  	spin_lock_init(&priv->irq_mask_lock);
-@@ -9141,10 +9618,13 @@
+@@ -9141,10 +9624,13 @@
  			dev_warn(dev, "failed to register TRNG: %d\n", ret);
  	}
  
@@ -878,7 +908,7 @@ Signed-off-by: Nattsu39 <nattsu39@outlook.com>
  		if (priv->sec_irq > 0) {
  			devm_free_irq(dev, priv->sec_irq, priv);
  			priv->sec_irq = -1;
-@@ -9260,6 +9740,7 @@
+@@ -9260,6 +9746,7 @@
  	zx279133_ipsec_unregister_algs(priv);
  	WRITE_ONCE(zx_global_dev, NULL);
  	zx_ipsec_quiesce_sec(priv);
