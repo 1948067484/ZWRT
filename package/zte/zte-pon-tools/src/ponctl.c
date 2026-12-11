@@ -234,6 +234,20 @@ static int i2c_reg_read(int fd, uint8_t addr, uint8_t reg, uint8_t *out, uint16_
 	return ioctl(fd, I2C_RDWR, &rdwr) < 0 ? -errno : 0;
 }
 
+static int i2c_reg_read_bytewise(int fd, uint8_t addr, uint8_t reg,
+				 uint8_t *out, uint16_t len)
+{
+	uint16_t i;
+	int rc;
+
+	for (i = 0; i < len; i++) {
+		rc = i2c_reg_read(fd, addr, (uint8_t)(reg + i), &out[i], 1U);
+		if (rc != 0)
+			return rc;
+	}
+	return 0;
+}
+
 static double mw_to_dbm(double mw)
 {
 	if (mw <= 0.0001)
@@ -242,7 +256,8 @@ static double mw_to_dbm(double mw)
 }
 #endif
 
-static void read_optical_telemetry(int bus_override, double tx_offset_db,
+static void read_optical_telemetry(int bus_override, int mode_hint,
+				   double tx_offset_db,
 				   double rx_offset_db,
 				   struct pon_optical_telemetry *opt)
 {
@@ -317,7 +332,8 @@ static void read_optical_telemetry(int bus_override, double tx_offset_db,
 	}
 
 	opt->calib_busy = zte_is_calib_lock_active();
-	bus = bus_override >= 0 ? bus_override : zte_find_pon_i2c_bus();
+	bus = bus_override >= 0 ? bus_override :
+	      zte_find_active_pon_i2c_bus(mode_hint);
 	if (bus < 0)
 		return;
 	snprintf(opt->i2c_bus, sizeof(opt->i2c_bus), "%d", bus);
@@ -342,7 +358,9 @@ static void read_optical_telemetry(int bus_override, double tx_offset_db,
 		if (i2c_reg_read(fd, 0x51U, 0x7fU, &page, 1U) == 0)
 			snprintf(opt->a2_page, sizeof(opt->a2_page), "0x%02x", page);
 
-		if (i2c_reg_read(fd, 0x51U, 0x60U, a2, 10U) == 0) {
+		if ((bus == zte_find_gpon_i2c_bus() ?
+		     i2c_reg_read_bytewise(fd, 0x51U, 0x60U, a2, 10U) :
+		     i2c_reg_read(fd, 0x51U, 0x60U, a2, 10U)) == 0) {
 			for (i = 0; i < 10; i++) {
 				if (a2[i] != 0U) {
 					all_zero = false;
@@ -776,7 +794,7 @@ static int cmd_status_json(const char *dev_path, const char *pon_cfg_path,
 	}
 
 	load_sysfs_extra(ucfg.netdev, &ex);
-	read_optical_telemetry(ucfg.i2c_bus, ucfg.ddm_tx_offset_db, ucfg.ddm_rx_offset_db, &opt);
+	read_optical_telemetry(ucfg.i2c_bus, (int)info.pon_mode, ucfg.ddm_tx_offset_db, ucfg.ddm_rx_offset_db, &opt);
 	read_netdev_stat(ucfg.netdev, &pon_nd);
 	nvlan = collect_pon_vlan_stats(ucfg.netdev, vlans, 16U);
 
@@ -1076,7 +1094,7 @@ static int cmd_status_human(const char *dev_path, const char *pon_cfg_path,
 	close(fd);
 
 	load_sysfs_extra(ucfg.netdev, &ex);
-	read_optical_telemetry(ucfg.i2c_bus, ucfg.ddm_tx_offset_db, ucfg.ddm_rx_offset_db, &opt);
+	read_optical_telemetry(ucfg.i2c_bus, (int)info.pon_mode, ucfg.ddm_tx_offset_db, ucfg.ddm_rx_offset_db, &opt);
 	read_netdev_stat(ucfg.netdev, &pon_nd);
 	nvlan = collect_pon_vlan_stats(ucfg.netdev, vlans, 16U);
 
@@ -1472,7 +1490,8 @@ static int cmd_ddm(const char *pon_cfg_path)
 	struct pon_optical_telemetry opt;
 
 	(void)zte_load_uci_cfg(pon_cfg_path, "/etc/config/zte-pon", NULL, &ucfg);
-	read_optical_telemetry(ucfg.i2c_bus, ucfg.ddm_tx_offset_db, ucfg.ddm_rx_offset_db, &opt);
+	read_optical_telemetry(ucfg.i2c_bus, zte_detect_active_pon_mode(pon_cfg_path),
+			       ucfg.ddm_tx_offset_db, ucfg.ddm_rx_offset_db, &opt);
 	zte_secure_zero(&ucfg, sizeof(ucfg));
 	printf("chip=%s\ni2c_bus=%s\na2_page=%s\na2_status=%s\n",
 	       opt.chip, opt.i2c_bus, opt.a2_page, opt.a2_status);
@@ -2096,8 +2115,8 @@ static void persist_uci_netdev_mac(const char *ifname, const char *norm_mac)
 					else if (!strcmp(cur_type, "interface") &&
 						 !strcmp(cur_dev, ifname) && nif < 8U)
 						snprintf(if_secs[nif++], sizeof(if_secs[0]), "%s", cur_sec);
-					snprintf(cur_sec, sizeof(cur_sec), "%s", lhs);
-					snprintf(cur_type, sizeof(cur_type), "%s", rhs);
+					snprintf(cur_sec, sizeof(cur_sec), "%.63s", lhs);
+					snprintf(cur_type, sizeof(cur_type), "%.31s", rhs);
 					cur_name[0] = '\0';
 					cur_dev[0] = '\0';
 				} else if (cur_sec[0] != '\0') {
@@ -2106,7 +2125,7 @@ static void persist_uci_netdev_mac(const char *ifname, const char *norm_mac)
 					*dot = '\0';
 					if (!strcmp(lhs, cur_sec)) {
 						if (!strcmp(opt, "name"))
-							snprintf(cur_name, sizeof(cur_name), "%s", rhs);
+							snprintf(cur_name, sizeof(cur_name), "%.63s", rhs);
 						else if (!strcmp(opt, "device") ||
 							 (!strcmp(opt, "ifname") && !cur_dev[0])) {
 							size_t ti = 0;
@@ -2137,13 +2156,13 @@ static void persist_uci_netdev_mac(const char *ifname, const char *norm_mac)
 			for (i = 0; i + 1U < ndev; i++) {
 				char *del_argv[] = { "uci", "-q", "delete", expr, NULL };
 
-				snprintf(expr, sizeof(expr), "network.%s.macaddr", dev_secs[i]);
+				snprintf(expr, sizeof(expr), "network.%.63s.macaddr", dev_secs[i]);
 				(void)run_uci_cmd(del_argv);
 			}
 			{
 				char *set_argv[] = { "uci", "-q", "set", expr, NULL };
 
-				snprintf(expr, sizeof(expr), "network.%s.macaddr=%s",
+				snprintf(expr, sizeof(expr), "network.%.63s.macaddr=%.31s",
 					 dev_secs[ndev - 1U], norm_mac);
 				(void)run_uci_cmd(set_argv);
 			}
@@ -2162,7 +2181,7 @@ static void persist_uci_netdev_mac(const char *ifname, const char *norm_mac)
 		for (i = 0; i < ndev; i++) {
 			char *del_argv[] = { "uci", "-q", "delete", expr, NULL };
 
-			snprintf(expr, sizeof(expr), "network.%s.macaddr", dev_secs[i]);
+			snprintf(expr, sizeof(expr), "network.%.63s.macaddr", dev_secs[i]);
 			(void)run_uci_cmd(del_argv);
 		}
 	}
@@ -2170,7 +2189,7 @@ static void persist_uci_netdev_mac(const char *ifname, const char *norm_mac)
 	for (i = 0; i < nif; i++) {
 		char *del_argv[] = { "uci", "-q", "delete", expr, NULL };
 
-		snprintf(expr, sizeof(expr), "network.%s.macaddr", if_secs[i]);
+		snprintf(expr, sizeof(expr), "network.%.63s.macaddr", if_secs[i]);
 		(void)run_uci_cmd(del_argv);
 	}
 

@@ -33,6 +33,20 @@ static int i2c_reg_read(int fd, uint8_t addr, uint8_t reg, uint8_t *out, uint16_
 	rdwr.nmsgs = 2;
 	return ioctl(fd, I2C_RDWR, &rdwr) < 0 ? -errno : 0;
 }
+
+static int i2c_reg_read_bytewise(int fd, uint8_t addr, uint8_t reg,
+				 uint8_t *out, uint16_t len)
+{
+	uint16_t i;
+	int rc;
+
+	for (i = 0; i < len; i++) {
+		rc = i2c_reg_read(fd, addr, (uint8_t)(reg + i), &out[i], 1U);
+		if (rc != 0)
+			return rc;
+	}
+	return 0;
+}
 #endif
 
 static uint32_t ieee_crc32_le(const uint8_t *buf, size_t len)
@@ -183,18 +197,105 @@ static bool str_contains_ci(const char *hay, const char *needle)
 	return false;
 }
 
+/*
+ * Semtech GN25L95 2.5G GPON BoB register write masks extracted verbatim from
+ * G7615AV5 OEM GN25L95.ko .rodata+0x20..0x19f (113 + 124 + 69 + 384 = 690 B).
+ */
+static const uint8_t gn25l95_a2_lower_mask[128] = {
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0x40, 0x6b,
+	0xff, 0xc0, 0xf0, 0xff, 0xff, 0xc0, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+
+static const uint8_t gn25l95_a2_upper_mask[128] = {
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xc0, 0x00, 0x00, 0xff, 0xc0, 0x00, 0x00,
+};
+
+static const uint8_t gn25l95_table2_mask[128] = {
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0xff, 0xff, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0x07, 0x1b,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x0f,
+	0xfc, 0xef, 0xff, 0xff, 0xff, 0xf7, 0x00, 0x03,
+	0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+
+static bool is_gn25l95_blob(const char *blob_path, const uint8_t blob[1024])
+{
+	const char *base = strrchr(blob_path, '/');
+
+	if (memcmp(&blob[0x28], "GN25L95", 7U) == 0)
+		return true;
+	if (memcmp(&blob[0x28], "GN28L95", 7U) == 0)
+		return false;
+	base = base ? (base + 1) : blob_path;
+	return str_contains_ci(base, "gn25l95");
+}
+
 static bool is_gn28l95_blob(const char *blob_path, const uint8_t blob[1024])
 {
 	const char *base = strrchr(blob_path, '/');
 
+	if (memcmp(&blob[0x28], "GN28L95", 7U) == 0)
+		return true;
+	if (memcmp(&blob[0x28], "GN25L95", 7U) == 0)
+		return false;
 	base = base ? (base + 1) : blob_path;
-	if (str_contains_ci(base, "gn28l95") ||
-	    str_contains_ci(base, "gn25l95"))
-		return true;
-	if (memcmp(&blob[0x28], "GN28L95", 7U) == 0 ||
-	    memcmp(&blob[0x28], "GN25L95", 7U) == 0)
-		return true;
-	return false;
+	return str_contains_ci(base, "gn28l95");
+}
+
+static unsigned int gn25l95_count_a2_writes(void)
+{
+	unsigned int n = 128U + 128U + 128U;
+	int i;
+
+	for (i = 0; i < 128; i++) {
+		if (gn25l95_a2_lower_mask[i])
+			n++;
+		if (gn25l95_table2_mask[i])
+			n++;
+		if (gn25l95_a2_upper_mask[i])
+			n++;
+	}
+	return n;
 }
 
 static unsigned int gn28l95_count_a2_writes(void)
@@ -371,11 +472,6 @@ static int cmd_calibrate_bin_ex(const char *blob_path, int bus, bool force,
 		fprintf(stderr, "zte-ponctl: calibrate-bin requires <blob_path> [bus]\n");
 		return 1;
 	}
-	if (bus < 0)
-		bus = zte_find_pon_i2c_bus();
-	if (bus < 0)
-		bus = 0;
-
 	fp = fopen(blob_path, "rb");
 	if (!fp) {
 		fprintf(stderr, "zte-ponctl: cannot open %s: %s\n",
@@ -405,16 +501,395 @@ static int cmd_calibrate_bin_ex(const char *blob_path, int bus, bool force,
 			return 1;
 		}
 	}
+	if (bus < 0) {
+		if (!gn28l97_blob && is_gn25l95_blob(blob_path, blob))
+			bus = zte_find_gpon_i2c_bus();
+		if (bus < 0)
+			bus = zte_find_pon_i2c_bus();
+		if (bus < 0)
+			bus = 0;
+	}
 	if (gn28l97_blob && res_out)
 		snprintf(res_out->chip, sizeof(res_out->chip), "GN28L97");
+
+	if (!gn28l97_blob && is_gn25l95_blob(blob_path, blob)) {
+#ifdef __linux__
+		char i2c_dev[32];
+		int fd, ret = 0, r;
+		unsigned int wrote = 0;
+		bool a0_present = false, is_eeprom = false, cml_healed = false;
+		uint8_t chip_rev = 0, marker = 0, probe_a0 = 0, saved_c4 = 0, a1 = 0;
+		uint8_t reg_c0 = 0, cml_bf = 0;
+		uint8_t a2_60[10] = { 0 };
+		uint8_t apd_head[4] = { 0 };
+
+		snprintf(i2c_dev, sizeof(i2c_dev), "/dev/i2c-%d", bus);
+		fd = open(i2c_dev, O_RDWR | O_CLOEXEC);
+		if (fd < 0) {
+			fprintf(stderr, "zte-ponctl: open %s failed: %s\n",
+				i2c_dev, strerror(errno));
+			return 1;
+		}
+
+		/* Unlock GN25L95 password registers (0x7b..0x7e = 0xff) */
+		for (r = 0x7b; r <= 0x7e && !ret; r++)
+			ret = i2c_write_reg_delay(fd, 0x51U, (uint8_t)r,
+						  0xffU, 3000U);
+		if (!ret)
+			ret = gn28l96_select_page(fd, 0x02U, 5000U);
+		if (!ret && i2c_reg_read(fd, 0x51U, 0xd1U, &chip_rev, 1U) == 0 &&
+		    chip_rev <= 0xa2U) {
+			fprintf(stderr,
+				"zte-ponctl: GN25L95 signature check failed on %s (0x02:0xd1=0x%02x <= 0xa2)\n",
+				i2c_dev, chip_rev);
+			close(fd);
+			return 1;
+		}
+
+		/*
+		 * Self-heal TX+RX CML output stage (0x02:0xbf) if left in optpower
+		 * deep-sleep (0x0c): clear 0xc7=0x00 first so Page 0x02 unlocks.
+		 */
+		if (!ret && i2c_reg_read(fd, 0x51U, 0xbfU, &cml_bf, 1U) == 0 &&
+		    (cml_bf & 0x0fU) != (blob[0x23f] & 0x0fU)) {
+			(void)i2c_write_reg_delay(fd, 0x51U, 0xc7U, 0x00U, 5000U);
+			(void)i2c_write_reg_delay(fd, 0x51U, 0xbfU,
+						  blob[0x23f], 5000U);
+			cml_healed = true;
+		}
+		if (!ret && i2c_reg_read(fd, 0x51U, 0xc0U, &reg_c0, 1U) == 0)
+			is_eeprom = (reg_c0 & 0x01U) != 0U;
+
+		/*
+		 * OEM GN25L95.ko (init_module @ 0x2418) skips table programming when
+		 * 0x02:0xc0 BIT(0) (is_with_eeprom) is set. In host-loaded RAM mode,
+		 * verify 0x02:0xa0 == 0x6a, static CDR/LOS slice 0x02:0xb8..0xbd,
+		 * and static Page 0x04 Bias LUT & Page 0x05 Mod LUT heads (avoiding
+		 * dynamic temperature-tracked DAC registers 0xa2..0xaf).
+		 */
+		if (!ret && !force && !cml_healed) {
+			bool already_ok = is_eeprom;
+
+			if (!already_ok &&
+			    i2c_reg_read(fd, 0x51U, 0xa0U, &marker, 1U) == 0 &&
+			    marker == 0x6aU) {
+				uint8_t cfg_b8[6] = { 0 }, cfg_d8[8] = { 0 };
+				uint8_t lut4[8] = { 0 }, lut5[8] = { 0 };
+				bool static_ok = true;
+
+				if (i2c_reg_read_bytewise(fd, 0x51U, 0xb8U,
+							  cfg_b8, sizeof(cfg_b8)) == 0) {
+					for (r = 0x38; r <= 0x3d; r++) {
+						uint8_t m = gn25l95_table2_mask[r];
+
+						if (m && ((cfg_b8[r - 0x38] & m) !=
+							  (blob[0x200 + r] & m))) {
+							static_ok = false;
+							break;
+						}
+					}
+				} else {
+					static_ok = false;
+				}
+				if (static_ok) {
+					if (i2c_reg_read_bytewise(fd, 0x51U, 0xd8U,
+								  cfg_d8, sizeof(cfg_d8)) == 0) {
+						for (r = 0x58; r <= 0x5f; r++) {
+							uint8_t m = gn25l95_table2_mask[r];
+
+							if (m && ((cfg_d8[r - 0x58] & m) !=
+								  (blob[0x200 + r] & m))) {
+								static_ok = false;
+								break;
+							}
+						}
+					} else {
+						static_ok = false;
+					}
+				}
+				if (static_ok &&
+				    (gn28l96_select_page(fd, 0x04U, 5000U) != 0 ||
+				     i2c_reg_read_bytewise(fd, 0x51U, 0x80U,
+							   lut4, sizeof(lut4)) != 0 ||
+				     memcmp(lut4, blob + 0x280, sizeof(lut4)) != 0 ||
+				     gn28l96_select_page(fd, 0x05U, 5000U) != 0 ||
+				     i2c_reg_read_bytewise(fd, 0x51U, 0x80U,
+							   lut5, sizeof(lut5)) != 0 ||
+				     memcmp(lut5, blob + 0x300, sizeof(lut5)) != 0))
+					static_ok = false;
+				already_ok = static_ok;
+			}
+
+			if (already_ok) {
+				(void)gn28l96_select_page(fd, 0x02U, 5000U);
+				(void)i2c_write_reg_delay(fd, 0x51U, 0xc7U, 0x03U, 10000U);
+				if (gn28l96_select_page(fd, 0x06U, 5000U) == 0)
+					(void)i2c_reg_read_bytewise(fd, 0x51U, 0xc0U,
+								    apd_head, sizeof(apd_head));
+				if ((apd_head[0] & apd_head[1] &
+				     apd_head[2] & apd_head[3]) == 0xffU &&
+				    gn28l96_select_page(fd, 0x04U, 5000U) == 0)
+					(void)i2c_reg_read_bytewise(fd, 0x51U, 0x80U,
+								    apd_head, sizeof(apd_head));
+				(void)gn28l96_select_page(fd, 0x00U, 5000U);
+				(void)i2c_reg_read_bytewise(fd, 0x51U, 0x60U, a2_60, sizeof(a2_60));
+				if (zte_find_gpon_i2c_bus() == bus) {
+					struct zte_pon_info pinfo;
+					bool keep_tx = false;
+					int pfd = open(ZTE_PON_DEV_PATH, O_RDONLY | O_CLOEXEC);
+					uint8_t cur6e = 0;
+
+					if (pfd >= 0) {
+						memset(&pinfo, 0, sizeof(pinfo));
+						if (ioctl(pfd, ZTE_PON_IOC_GET_INFO, &pinfo) == 0)
+							keep_tx = pinfo.initialized &&
+								  pinfo.pon_mode == ZTE_PON_MODE_GPON &&
+								  pinfo.tx_enabled;
+						close(pfd);
+					}
+					if (i2c_reg_read(fd, 0x51U, 0x6eU, &cur6e, 1U) == 0) {
+						uint8_t want6e = keep_tx ?
+							(uint8_t)(cur6e & ~0x40U) :
+							(uint8_t)(cur6e | 0x40U);
+						if (want6e != cur6e)
+							(void)i2c_write_reg_delay(fd, 0x51U, 0x6eU,
+										  want6e, 3000U);
+					}
+				}
+				close(fd);
+				fill_bin_calib_res(res_out, "GN25L95", true,
+						   is_eeprom ? 0U : gn25l95_count_a2_writes(),
+						   apd_head, a2_60);
+				printf("calib_status=already_calibrated\ncalib_bus=%d\n"
+				       "calib_chip=GN25L95\ncalib_crc32=0x%08x\ncalib_bytes=%u\n"
+				       "apd_lut_head=0x%02x 0x%02x 0x%02x 0x%02x\n"
+				       "calib_a2_60=0x%02x 0x%02x 0x%02x 0x%02x 0x%02x 0x%02x 0x%02x 0x%02x 0x%02x 0x%02x\n",
+				       bus, actual_crc,
+				       is_eeprom ? 0U : gn25l95_count_a2_writes(),
+				       apd_head[0], apd_head[1], apd_head[2], apd_head[3],
+				       a2_60[0], a2_60[1], a2_60[2], a2_60[3], a2_60[4],
+				       a2_60[5], a2_60[6], a2_60[7], a2_60[8], a2_60[9]);
+				return 0;
+			}
+		}
+
+		/* Unlock Page 0x02 closed-loop lock (0xc7 = 0x00) before table writes */
+		if (!ret)
+			ret = gn28l96_select_page(fd, 0x02U, 5000U);
+		if (!ret)
+			ret = i2c_write_reg_delay(fd, 0x51U, 0xc7U, 0x00U, 10000U);
+
+		/* 1. Optional A0h (0x50:0x00..0xff); skip NACK or identical 256B EEPROM */
+		if (!ret && i2c_reg_read(fd, 0x50U, 0x00U, &probe_a0, 1U) == 0) {
+			uint8_t cur_a0[256];
+			bool need_a0 = true;
+
+			a0_present = true;
+			if (!force &&
+			    i2c_reg_read_bytewise(fd, 0x50U, 0x00U,
+						  cur_a0, sizeof(cur_a0)) == 0 &&
+			    memcmp(cur_a0, blob, sizeof(cur_a0)) == 0)
+				need_a0 = false;
+			if (need_a0) {
+				for (r = 0; r < 256 && !ret; r++) {
+					ret = i2c_write_reg_delay(fd, 0x50U, (uint8_t)r,
+								  blob[r], 10000U);
+					if (!ret)
+						wrote++;
+				}
+			}
+		}
+
+		/* 2. Table 0x04 (128 B <- blob[0x280..0x2ff]) */
+		if (!ret)
+			ret = gn28l96_select_page(fd, 0x04U, 5000U);
+		for (r = 0; r < 128 && !ret; r++) {
+			ret = i2c_write_reg_delay(fd, 0x51U, (uint8_t)(0x80 + r),
+						  blob[0x280 + r], 3000U);
+			if (!ret)
+				wrote++;
+		}
+
+		/* 3. Table 0x05 (128 B <- blob[0x300..0x37f]) */
+		if (!ret)
+			ret = gn28l96_select_page(fd, 0x05U, 5000U);
+		for (r = 0; r < 128 && !ret; r++) {
+			ret = i2c_write_reg_delay(fd, 0x51U, (uint8_t)(0x80 + r),
+						  blob[0x300 + r], 3000U);
+			if (!ret)
+				wrote++;
+		}
+
+		/* 4. Table 0x06 (128 B <- blob[0x380..0x3ff]) */
+		if (!ret)
+			ret = gn28l96_select_page(fd, 0x06U, 5000U);
+		for (r = 0; r < 128 && !ret; r++) {
+			ret = i2c_write_reg_delay(fd, 0x51U, (uint8_t)(0x80 + r),
+						  blob[0x380 + r], 3000U);
+			if (!ret)
+				wrote++;
+		}
+		if (!ret) {
+			(void)i2c_reg_read_bytewise(fd, 0x51U, 0xc0U,
+						    apd_head, sizeof(apd_head));
+			if ((apd_head[0] & apd_head[1] &
+			     apd_head[2] & apd_head[3]) == 0xffU &&
+			    gn28l96_select_page(fd, 0x04U, 5000U) == 0)
+				(void)i2c_reg_read_bytewise(fd, 0x51U, 0x80U,
+							    apd_head, sizeof(apd_head));
+		}
+
+		/* 5. A2 Lower (Page 0x02, save/clear/restore 0xc4, 113 B) */
+		if (!ret)
+			ret = gn28l96_select_page(fd, 0x02U, 5000U);
+		if (!ret) {
+			(void)i2c_reg_read(fd, 0x51U, 0xc4U, &saved_c4, 1U);
+			usleep(5000U);
+			ret = i2c_write_reg_delay(fd, 0x51U, 0xc4U, 0x00U, 3000U);
+		}
+		for (r = 0x00; r <= 0x7f && !ret; r++) {
+			uint8_t v = blob[0x100 + r];
+
+			if (!gn25l95_a2_lower_mask[r])
+				continue;
+			if (r == 0x6e)
+				v &= 0x40U;
+			ret = i2c_write_reg_delay(fd, 0x51U, (uint8_t)r, v, 3000U);
+			if (!ret)
+				wrote++;
+		}
+		if (!ret)
+			ret = i2c_write_reg_delay(fd, 0x51U, 0xc4U, saved_c4, 3000U);
+
+		/* 6. Table 0x02 (Page 0x02, 0x80..0xff <- blob[0x200..0x27f], hold 0xc7=0) */
+		if (!ret)
+			ret = gn28l96_select_page(fd, 0x02U, 5000U);
+		for (r = 0; r < 128 && !ret; r++) {
+			uint8_t v = blob[0x200 + r];
+
+			if (!gn25l95_table2_mask[r])
+				continue;
+			/* Hold 0xc7[1:0] at 0 until Step 8 final commit */
+			if (r == 0x47)
+				v &= (uint8_t)~0x03U;
+			ret = i2c_write_reg_delay(fd, 0x51U, (uint8_t)(0x80 + r),
+						  v, 3000U);
+			if (!ret)
+				wrote++;
+		}
+
+		/* 7. Table 0x00 (Page 0x00, 0x80..0xff <- blob[0x180..0x1ff], 124 B) */
+		if (!ret)
+			ret = gn28l96_select_page(fd, 0x00U, 5000U);
+		for (r = 0; r < 128 && !ret; r++) {
+			if (!gn25l95_a2_upper_mask[r])
+				continue;
+			ret = i2c_write_reg_delay(fd, 0x51U, (uint8_t)(0x80 + r),
+						  blob[0x180 + r], 3000U);
+			if (!ret)
+				wrote++;
+		}
+
+		/* 8. OEM GN25L95.ko commit: 200 ms 0x6e BIT(6) pulse, 0x02:0xa0=0x6a, 0xc7=0x03 */
+		if (!ret) {
+			uint8_t cur6e = 0;
+
+			(void)i2c_reg_read(fd, 0x51U, 0x6eU, &cur6e, 1U);
+			ret = i2c_write_reg_delay(fd, 0x51U, 0x6eU,
+						  (uint8_t)(cur6e | 0x40U), 3000U);
+			if (!ret) {
+				usleep(200000U);
+				ret = i2c_write_reg_delay(fd, 0x51U, 0x6eU,
+							  (uint8_t)(cur6e & ~0x40U),
+							  3000U);
+			}
+		}
+		if (!ret)
+			ret = gn28l96_select_page(fd, 0x02U, 5000U);
+		if (!ret)
+			ret = i2c_write_reg_delay(fd, 0x51U, 0xa0U, 0x6aU, 5000U);
+		if (!ret && i2c_reg_read(fd, 0x51U, 0xa1U, &a1, 1U) == 0 &&
+		    (a1 & 0x20U))
+			(void)i2c_write_reg_delay(fd, 0x51U, 0xa1U,
+						  (uint8_t)(a1 & ~0x20U), 5000U);
+		if (!ret)
+			ret = i2c_write_reg_delay(fd, 0x51U, 0xc7U, 0x03U, 10000U);
+		if (!ret)
+			ret = gn28l96_select_page(fd, 0x00U, 10000U);
+		if (!ret) {
+			usleep(50000U);
+			(void)i2c_reg_read_bytewise(fd, 0x51U, 0x60U, a2_60, sizeof(a2_60));
+			if (zte_find_gpon_i2c_bus() == bus) {
+				struct zte_pon_info pinfo;
+				bool keep_tx = false;
+				int pfd = open(ZTE_PON_DEV_PATH, O_RDONLY | O_CLOEXEC);
+				uint8_t cur6e = 0;
+
+				if (pfd >= 0) {
+					memset(&pinfo, 0, sizeof(pinfo));
+					if (ioctl(pfd, ZTE_PON_IOC_GET_INFO, &pinfo) == 0)
+						keep_tx = pinfo.initialized &&
+							  pinfo.pon_mode == ZTE_PON_MODE_GPON &&
+							  pinfo.tx_enabled;
+					close(pfd);
+				}
+				if (i2c_reg_read(fd, 0x51U, 0x6eU, &cur6e, 1U) == 0) {
+					uint8_t want6e = keep_tx ?
+						(uint8_t)(cur6e & ~0x40U) :
+						(uint8_t)(cur6e | 0x40U);
+					if (want6e != cur6e)
+						(void)i2c_write_reg_delay(fd, 0x51U, 0x6eU,
+									  want6e, 3000U);
+				}
+			}
+		}
+
+		close(fd);
+		if (ret) {
+			fprintf(stderr, "zte-ponctl: GN25L95 binary I2C write failed: %s\n",
+				strerror(-ret));
+			return 1;
+		}
+
+		fill_bin_calib_res(res_out, "GN25L95", false, wrote,
+				   apd_head, a2_60);
+		printf("calib_status=applied\ncalib_bus=%d\ncalib_chip=GN25L95\n"
+		       "calib_a0_eeprom=%u\ncalib_crc32=0x%08x\ncalib_bytes=%u\n"
+		       "apd_lut_head=0x%02x 0x%02x 0x%02x 0x%02x\n"
+		       "calib_a2_60=0x%02x 0x%02x 0x%02x 0x%02x 0x%02x 0x%02x 0x%02x 0x%02x 0x%02x 0x%02x\n",
+		       bus, a0_present ? 1U : 0U, actual_crc, wrote,
+		       apd_head[0], apd_head[1], apd_head[2], apd_head[3],
+		       a2_60[0], a2_60[1], a2_60[2], a2_60[3], a2_60[4],
+		       a2_60[5], a2_60[6], a2_60[7], a2_60[8], a2_60[9]);
+		return 0;
+#else
+		(void)force;
+		{
+			const uint8_t *lut_head =
+				((blob[0x3c0] & blob[0x3c1] &
+				  blob[0x3c2] & blob[0x3c3]) == 0xffU) ?
+				&blob[0x280] : &blob[0x3c0];
+
+			fill_bin_calib_res(res_out, "GN25L95", false,
+					   gn25l95_count_a2_writes(),
+					   lut_head, NULL);
+			printf("calib_status=verified-host\ncalib_bus=%d\ncalib_chip=GN25L95\n"
+			       "calib_crc32=0x%08x\ncalib_bytes=%u\n"
+			       "apd_lut_head=0x%02x 0x%02x 0x%02x 0x%02x\n",
+			       bus, actual_crc, gn25l95_count_a2_writes(),
+			       lut_head[0], lut_head[1], lut_head[2], lut_head[3]);
+		}
+		return 0;
+#endif
+	}
 
 	if (!gn28l97_blob && is_gn28l95_blob(blob_path, blob)) {
 #ifdef __linux__
 		char i2c_dev[32];
 		int fd, ret = 0, r;
 		unsigned int wrote = 0;
-		bool a0_present = false;
-		uint8_t marker = 0, probe_a0 = 0, saved_c4 = 0;
+		bool a0_present = false, is_eeprom = false, cml_healed = false;
+		uint8_t marker = 0, probe_a0 = 0, saved_c4 = 0, reg_c7 = 0, cml_b6 = 0;
 		uint8_t a2_60[10] = { 0 };
 		uint8_t apd_head[4] = { 0 };
 
@@ -430,47 +905,108 @@ static int cmd_calibrate_bin_ex(const char *blob_path, int bus, bool force,
 		for (r = 0x7b; r <= 0x7e && !ret; r++)
 			ret = i2c_write_reg_delay(fd, 0x51U, (uint8_t)r,
 						  0xffU, 3000U);
+		if (!ret)
+			ret = gn28l96_select_page(fd, 0x02U, 5000U);
 
 		/*
-		 * Mode-aware idempotency guard: Page 0x02 reg 0x88 == 0x6a AND
-		 * burst-mode driver regs 0x8c..0x99 match the target GPON/EPON blob
-		 * (all GN28L95 GPON vs EPON factory pairs differ across 0x8c..0x99).
+		 * Self-heal TX+RX CML output stage (0x02:0xb6) if left in optpower
+		 * deep-sleep (0x0c): clear I2c_mod (0xc2=0x00) first to unlock Page 0x02.
 		 */
-		if (!ret && !force &&
-		    gn28l96_select_page(fd, 0x02U, 5000U) == 0 &&
-		    i2c_reg_read(fd, 0x51U, 0x88U, &marker, 1U) == 0 &&
-		    marker == 0x6aU) {
-			uint8_t mode_sig[14] = { 0 };
-			bool mode_matches = false;
+		if (!ret && i2c_reg_read(fd, 0x51U, 0xb6U, &cml_b6, 1U) == 0 &&
+		    (cml_b6 & 0x0fU) != (blob[0x236] & 0x0fU)) {
+			(void)i2c_write_reg_delay(fd, 0x51U, 0xc2U, 0x00U, 5000U);
+			(void)i2c_write_reg_delay(fd, 0x51U, 0xb6U,
+						  blob[0x236], 5000U);
+			cml_healed = true;
+		}
+		if (!ret && i2c_reg_read(fd, 0x51U, 0xc7U, &reg_c7, 1U) == 0)
+			is_eeprom = (reg_c7 & 0x01U) != 0U;
 
-			if (i2c_reg_read(fd, 0x51U, 0x8cU, mode_sig,
-					 sizeof(mode_sig)) == 0) {
-				mode_matches = true;
-				for (r = 0x0c; r <= 0x19; r++) {
-					uint8_t m = gn28l95_table2_mask[r];
+		/*
+		 * OEM GN28L95.ko (init_module @ 0x2ca8) skips table programming when
+		 * 0x02:0xc7 BIT(0) (is_with_eeprom) is set. In host-loaded RAM mode,
+		 * verify 0x02:0x88 == 0x6a, static burst/CDR slice 0x02:0xa8..0xb3
+		 * (distinguishes GPON vs EPON without dynamic temperature DACs 0x90..0x99),
+		 * and static Page 0x05 Mod LUT & Page 0x06 APD LUT heads.
+		 */
+		if (!ret && !force && !cml_healed) {
+			bool already_ok = is_eeprom;
 
-					if (m && ((mode_sig[r - 0x0c] & m) !=
-						  (blob[0x200 + r] & m))) {
-						mode_matches = false;
-						break;
+			if (!already_ok &&
+			    i2c_reg_read(fd, 0x51U, 0x88U, &marker, 1U) == 0 &&
+			    marker == 0x6aU) {
+				uint8_t mode_sig[12] = { 0 }, cfg_d8[8] = { 0 };
+				uint8_t lut5[8] = { 0 }, lut6[8] = { 0 };
+				bool static_ok = true;
+
+				if (i2c_reg_read(fd, 0x51U, 0xa8U, mode_sig,
+						 sizeof(mode_sig)) == 0) {
+					for (r = 0x28; r <= 0x33; r++) {
+						uint8_t m = gn28l95_table2_mask[r];
+
+						if (m && ((mode_sig[r - 0x28] & m) !=
+							  (blob[0x200 + r] & m))) {
+							static_ok = false;
+							break;
+						}
+					}
+				} else {
+					static_ok = false;
+				}
+				if (static_ok) {
+					if (i2c_reg_read(fd, 0x51U, 0xd8U, cfg_d8,
+							 sizeof(cfg_d8)) == 0) {
+						for (r = 0x58; r <= 0x5f; r++) {
+							uint8_t m = gn28l95_table2_mask[r];
+
+							if (m && ((cfg_d8[r - 0x58] & m) !=
+								  (blob[0x200 + r] & m))) {
+								static_ok = false;
+								break;
+							}
+						}
+					} else {
+						static_ok = false;
 					}
 				}
+				if (static_ok &&
+				    (gn28l96_select_page(fd, 0x05U, 5000U) != 0 ||
+				     i2c_reg_read(fd, 0x51U, 0x80U,
+						  lut5, sizeof(lut5)) != 0 ||
+				     memcmp(lut5, blob + 0x300, sizeof(lut5)) != 0 ||
+				     gn28l96_select_page(fd, 0x06U, 5000U) != 0 ||
+				     i2c_reg_read(fd, 0x51U, 0xc0U,
+						  lut6, sizeof(lut6)) != 0 ||
+				     memcmp(lut6, blob + 0x3c0, sizeof(lut6)) != 0))
+					static_ok = false;
+				already_ok = static_ok;
 			}
-			if (mode_matches) {
+
+			if (already_ok) {
+				uint8_t cur6e = 0;
+
+				(void)gn28l96_select_page(fd, 0x02U, 5000U);
+				(void)i2c_write_reg_delay(fd, 0x51U, 0xc2U, 0x01U, 10000U);
 				if (gn28l96_select_page(fd, 0x06U, 5000U) == 0)
 					(void)i2c_reg_read(fd, 0x51U, 0xc0U,
 							   apd_head, sizeof(apd_head));
-				(void)gn28l96_select_page(fd, 0x02U, 5000U);
+				(void)gn28l96_select_page(fd, 0x00U, 5000U);
+				if (i2c_reg_read(fd, 0x51U, 0x6eU, &cur6e, 1U) == 0 &&
+				    (cur6e & 0x40U))
+					(void)i2c_write_reg_delay(fd, 0x51U, 0x6eU,
+								  (uint8_t)(cur6e & ~0x40U),
+								  3000U);
 				(void)i2c_reg_read(fd, 0x51U, 0x60U, a2_60, sizeof(a2_60));
 				close(fd);
 				fill_bin_calib_res(res_out, "GN28L95", true,
-						   gn28l95_count_a2_writes(),
+						   is_eeprom ? 0U : gn28l95_count_a2_writes(),
 						   apd_head, a2_60);
 				printf("calib_status=already_calibrated\ncalib_bus=%d\n"
 				       "calib_chip=GN28L95\ncalib_crc32=0x%08x\ncalib_bytes=%u\n"
 				       "apd_lut_head=0x%02x 0x%02x 0x%02x 0x%02x\n"
 				       "calib_a2_60=0x%02x 0x%02x 0x%02x 0x%02x 0x%02x 0x%02x 0x%02x 0x%02x 0x%02x 0x%02x\n",
-				       bus, actual_crc, gn28l95_count_a2_writes(),
+				       bus, actual_crc,
+				       is_eeprom ? 0U : gn28l95_count_a2_writes(),
 				       apd_head[0], apd_head[1], apd_head[2], apd_head[3],
 				       a2_60[0], a2_60[1], a2_60[2], a2_60[3], a2_60[4],
 				       a2_60[5], a2_60[6], a2_60[7], a2_60[8], a2_60[9]);
@@ -478,14 +1014,30 @@ static int cmd_calibrate_bin_ex(const char *blob_path, int bus, bool force,
 			}
 		}
 
-		/* 1. Optional A0h (0x50:0x00..0xff); skip NACK on EEPROM-less BOSA */
+		/* Unlock Page 0x02 closed-loop lock (0xc2 = 0x00) before table writes */
+		if (!ret)
+			ret = gn28l96_select_page(fd, 0x02U, 5000U);
+		if (!ret)
+			ret = i2c_write_reg_delay(fd, 0x51U, 0xc2U, 0x00U, 10000U);
+
+		/* 1. Optional A0h (0x50:0x00..0xff); skip NACK or identical 256B EEPROM */
 		if (!ret && i2c_reg_read(fd, 0x50U, 0x00U, &probe_a0, 1U) == 0) {
+			uint8_t cur_a0[256];
+			bool need_a0 = true;
+
 			a0_present = true;
-			for (r = 0; r < 256 && !ret; r++) {
-				ret = i2c_write_reg_delay(fd, 0x50U, (uint8_t)r,
-							  blob[r], 10000U);
-				if (!ret)
-					wrote++;
+			if (!force &&
+			    i2c_reg_read(fd, 0x50U, 0x00U,
+					 cur_a0, sizeof(cur_a0)) == 0 &&
+			    memcmp(cur_a0, blob, sizeof(cur_a0)) == 0)
+				need_a0 = false;
+			if (need_a0) {
+				for (r = 0; r < 256 && !ret; r++) {
+					ret = i2c_write_reg_delay(fd, 0x50U, (uint8_t)r,
+								  blob[r], 10000U);
+					if (!ret)
+						wrote++;
+				}
 			}
 		}
 
@@ -584,19 +1136,29 @@ static int cmd_calibrate_bin_ex(const char *blob_path, int bus, bool force,
 		if (!ret)
 			ret = i2c_write_reg_delay(fd, 0x51U, 0xc4U, saved_c4, 3000U);
 
-		/* 10. Table 0x02 (Page 0x02, 0x80..0xff <- blob[0x200..0x27f], 102 B) */
+		/* 10. Table 0x02 (Page 0x02, 0x80..0xff <- blob[0x200..0x27f], hold 0xc2=0) */
 		if (!ret)
 			ret = gn28l96_select_page(fd, 0x02U, 5000U);
 		for (r = 0; r < 128 && !ret; r++) {
+			uint8_t v = blob[0x200 + r];
+
 			if (!gn28l95_table2_mask[r])
 				continue;
+			/* Hold I2c_mod (0xc2 BIT(0)) at 0 until Step 11 final commit */
+			if (r == 0x42)
+				v &= (uint8_t)~0x01U;
 			ret = i2c_write_reg_delay(fd, 0x51U, (uint8_t)(0x80 + r),
-						  blob[0x200 + r], 3000U);
+						  v, 3000U);
 			if (!ret)
 				wrote++;
 		}
 
-		/* 11. OEM post-calibration commit: 0x94=0x45, 200 ms 0x6e BIT(6), 0x02:0x88=0x6a */
+		/*
+		 * 11. OEM GN28L95.ko post-calibration commit (init_GN25L95 @ 0x1994
+		 * + init_module @ 0x2d84..0x2ef4): 0x94=0x45, 200 ms 0x6e BIT(6)
+		 * pulse, 0x02:0x88=0x6a, clear 0x02:0x8f BIT(5), assert I2c_mod
+		 * 0x02:0xc2=0x01, park Page 0x00, and clear Soft_TX_DIS.
+		 */
 		if (!ret)
 			ret = i2c_write_reg_delay(fd, 0x51U, 0x94U, 0x45U, 3000U);
 		if (!ret) {
@@ -615,9 +1177,30 @@ static int cmd_calibrate_bin_ex(const char *blob_path, int bus, bool force,
 		if (!ret)
 			ret = gn28l96_select_page(fd, 0x02U, 5000U);
 		if (!ret)
-			ret = i2c_write_reg_delay(fd, 0x51U, 0x88U, 0x6aU, 50000U);
+			ret = i2c_write_reg_delay(fd, 0x51U, 0x88U, 0x6aU, 5000U);
+		if (!ret) {
+			uint8_t reg8f = 0;
+
+			if (i2c_reg_read(fd, 0x51U, 0x8fU, &reg8f, 1U) == 0 &&
+			    (reg8f & 0x20U))
+				(void)i2c_write_reg_delay(fd, 0x51U, 0x8fU,
+							  (uint8_t)(reg8f & ~0x20U), 5000U);
+		}
 		if (!ret)
+			ret = i2c_write_reg_delay(fd, 0x51U, 0xc2U, 0x01U, 10000U);
+		if (!ret)
+			ret = gn28l96_select_page(fd, 0x00U, 10000U);
+		if (!ret) {
+			uint8_t cur6e = 0;
+
+			if (i2c_reg_read(fd, 0x51U, 0x6eU, &cur6e, 1U) == 0 &&
+			    (cur6e & 0x40U))
+				(void)i2c_write_reg_delay(fd, 0x51U, 0x6eU,
+							  (uint8_t)(cur6e & ~0x40U),
+							  3000U);
+			usleep(50000U);
 			(void)i2c_reg_read(fd, 0x51U, 0x60U, a2_60, sizeof(a2_60));
+		}
 
 		close(fd);
 		if (ret) {
