@@ -3234,7 +3234,7 @@ Signed-off-by: Fall Fall <fallfx@outlook.com>
  	struct notifier_block wifi_switchdev_nb;
 --- a/drivers/net/ethernet/zte/zx279133-main.c
 +++ b/drivers/net/ethernet/zte/zx279133-main.c
-@@ -1895,6 +1895,9 @@
+@@ -1907,6 +1907,9 @@
  	ret = zx279133_wanid_debugfs_init(eth);
  	if (ret)
  		return ret;
@@ -3389,8 +3389,8 @@ Signed-off-by: Fall Fall <fallfx@outlook.com>
  }
 --- a/drivers/net/ethernet/zte/zx279133-offload-api.c
 +++ b/drivers/net/ethernet/zte/zx279133-offload-api.c
-@@ -15,6 +15,8 @@
- #include <linux/ktime.h>
+@@ -16,6 +16,8 @@
+ #include <linux/rtnetlink.h>
  #include <linux/rwsem.h>
  #include <linux/zte_nppt_offload.h>
 +#include <linux/zte_nppt_woe.h>
@@ -3398,7 +3398,7 @@ Signed-off-by: Fall Fall <fallfx@outlook.com>
  #include <uapi/linux/zte_npu_ctl.h>
  #include <net/dsa.h>
  #include <net/dsa_zx279133_rtl8372n.h>
-@@ -166,7 +168,8 @@
+@@ -167,7 +169,8 @@
  				 ZTE_NPPT_CAP_IPV6_VID_KEY : 0) |
  				(np->eth && np->eth->multi_port_mode ?
  				 ZTE_NPPT_CAP_MULTI_PORT : 0) |
@@ -3408,7 +3408,7 @@ Signed-off-by: Fall Fall <fallfx@outlook.com>
  				 ZTE_NPPT_CAP_WIFI_OFFLOAD : 0),
  		.ppu_version_major = np->eth ? np->eth->ppu_version_major : 0,
  		.ppu_version_minor = np->eth ? np->eth->ppu_version_minor : 0,
-@@ -284,6 +287,44 @@
+@@ -285,6 +288,44 @@
  	mutex_unlock(&eth->datapath_lock);
  	return ret;
  }
@@ -3987,7 +3987,7 @@ Signed-off-by: Fall Fall <fallfx@outlook.com>
  }
  
  int zx279133_np_wltbl_init_locked(struct zx279133_eth *eth, bool woe_hw_active,
-@@ -7644,6 +8106,10 @@
+@@ -7666,6 +8128,10 @@
  	eth->ppu_mcode_prepared = false;
  	eth->ppu_sqm_ext_loaded = false;
  	eth->ppu_wifi_d15_loaded = false;

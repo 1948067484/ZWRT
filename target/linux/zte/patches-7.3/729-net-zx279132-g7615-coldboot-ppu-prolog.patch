@@ -34,7 +34,7 @@ strictly gated on is_zx279132 / zte,zx279132, zero impact on ZX279133):
  	bool vid_key_active;
 --- a/drivers/net/ethernet/zte/zx279133-main.c
 +++ b/drivers/net/ethernet/zte/zx279133-main.c
-@@ -1926,9 +1926,12 @@
+@@ -1938,9 +1938,12 @@
  		set_bit(zx279133_pon_hw_port(eth), &eth->multi_wan_ports);
  	ndev->hw_features |= NETIF_F_HW_VLAN_CTAG_FILTER;
  	ndev->features |= NETIF_F_HW_VLAN_CTAG_FILTER;
@@ -148,7 +148,7 @@ strictly gated on is_zx279132 / zte,zx279132, zero impact on ZX279133):
  
  	ret = readl_poll_timeout_atomic(eth->pps_base +
  					ZX279133_PPU_BLOCK_RDY,
-@@ -8125,6 +8173,80 @@
+@@ -8143,6 +8191,80 @@
  	return 0;
  }
  
@@ -229,7 +229,7 @@ strictly gated on is_zx279132 / zte,zx279132, zero impact on ZX279133):
  static int zx279133_ppu_usb_d22_prepare(struct zx279133_eth *eth,
  					const struct firmware *fw)
  {
-@@ -8200,6 +8322,7 @@
+@@ -8218,6 +8340,7 @@
  	int ret;
  
  	WRITE_ONCE(eth->ppu_firmware_crc32, 0);
@@ -237,7 +237,7 @@ strictly gated on is_zx279132 / zte,zx279132, zero impact on ZX279133):
  	eth->ppu_usb_d22_loaded = false;
  	WRITE_ONCE(eth->vid_key_active, false);
  	WRITE_ONCE(eth->ipv6_vid_key_active, false);
-@@ -8356,6 +8479,11 @@
+@@ -8376,6 +8499,11 @@
  			goto out_gate;
  		if (eth->zx201_tagging) {
  			ret = zx279133_ppu_companion_prepare(eth, fw);
@@ -249,7 +249,7 @@ strictly gated on is_zx279132 / zte,zx279132, zero impact on ZX279133):
  			if (ret)
  				goto out_gate;
  		}
-@@ -8459,6 +8587,8 @@
+@@ -8479,6 +8607,8 @@
  	}
  
  out_gate:
@@ -258,10 +258,10 @@ strictly gated on is_zx279132 / zte,zx279132, zero impact on ZX279133):
  	zx279133_pps_agclk_put(eth, agclk);
  	release_firmware(fw);
  	return ret;
-@@ -8475,6 +8605,7 @@
- 
- static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
+@@ -8497,6 +8627,7 @@
  {
+ 	if (READ_ONCE(eth->ppu_sqm_ext_active))
+ 		(void)zx279133_ppu_sqm_hooks_set(eth, false);
 +	eth->ppu_prolog_active = false;
  	eth->ppu_usb_d22_loaded = false;
  	eth->ppu_mcode_prepared = false;
