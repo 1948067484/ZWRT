@@ -3,7 +3,8 @@ Subject: [PATCH] netfilter: flowtable: fix inline VLAN+PPPoE+tunnel stack, GSO p
 
 Fix three software flowtable fastpath bugs uncovered during ZWRT v3.0 deduction:
 1. Support chained inline 802.1Q/802.1AD VLAN + PPPoE (+ IPv4/IPv6/GRE tunnel)
-   peeling in nf_flow_skb_encap_protocol(), nf_flow_tuple_encap(), and
+   peeling in nf_flow_offload_inet_hook(), nf_flow_skb_encap_protocol(),
+   nf_flow_tuple_encap(), and
    __nf_flow_pppoe_proto_off() using skb_network_header(skb) + offset instead
    of stale skb_mac_header(skb) + ETH_HLEN.
 2. Preserve NPU-SQM skb->priority and skb->mark across skb_scrub_packet() in
@@ -90,7 +91,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	int i = 0;
  
  	if (skb_vlan_tag_present(skb)) {
-@@ -170,17 +172,24 @@
+@@ -170,17 +172,28 @@
  		tuple->encap[i].proto = skb->vlan_proto;
  		i++;
  	}
@@ -108,6 +109,8 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
 +	while (i < NF_FLOW_TABLE_ENCAP_MAX) {
 +		if (proto == htons(ETH_P_8021Q) ||
 +		    proto == htons(ETH_P_8021AD)) {
++			if (!pskb_may_pull(skb, off + VLAN_HLEN))
++				break;
 +			vhdr = (const struct vlan_hdr *)(skb_network_header(skb) + off);
 +			tuple->encap[i].id = ntohs(vhdr->h_vlan_TCI) & VLAN_VID_MASK;
 +			tuple->encap[i].proto = proto;
@@ -115,6 +118,8 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
 +			off += VLAN_HLEN;
 +			i++;
 +		} else if (proto == htons(ETH_P_PPP_SES)) {
++			if (!pskb_may_pull(skb, off + PPPOE_SES_HLEN))
++				break;
 +			phdr = (const struct pppoe_hdr *)(skb_network_header(skb) + off);
 +			tuple->encap[i].id = ntohs(phdr->sid);
 +			tuple->encap[i].proto = proto;
@@ -126,7 +131,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	}
  
  	if (ctx->tun.hdr_size)
-@@ -465,49 +474,42 @@
+@@ -465,49 +478,42 @@
  static bool nf_flow_skb_encap_protocol(struct nf_flowtable_ctx *ctx,
  				       struct sk_buff *skb)
  {
@@ -201,7 +206,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  }
  
  static void nf_flow_encap_pop(struct nf_flowtable_ctx *ctx,
-@@ -524,6 +526,7 @@
+@@ -524,6 +530,7 @@
  		}
  		switch (skb->protocol) {
  		case htons(ETH_P_8021Q):
@@ -209,7 +214,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  			vlan_hdr = (struct vlan_hdr *)skb->data;
  			skb_pull_rcsum(skb, VLAN_HLEN);
  			vlan_set_encap_proto(skb, vlan_hdr);
-@@ -724,7 +727,14 @@
+@@ -724,7 +731,14 @@
  	if (err)
  		return err;
  
@@ -225,7 +230,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	skb_clear_hash_if_not_l4(skb);
  
  	if (out_tun->inner_proto == IPPROTO_GRE)
-@@ -777,7 +787,14 @@
+@@ -777,7 +791,14 @@
  	if (err)
  		return err;
  
@@ -241,7 +246,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	skb_clear_hash_if_not_l4(skb);
  
  	if (out_tun->inner_proto == IPPROTO_GRE)
-@@ -958,21 +975,14 @@
+@@ -958,21 +979,14 @@
  	return nf_flow_queue_xmit(state->net, skb, &xmit);
  }
  
@@ -266,7 +271,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  
  	if (unlikely(tuplehash->tuple.out_tun.active)) {
  		const struct flow_offload_out_tunnel *out_tun =
-@@ -995,6 +1005,39 @@
+@@ -995,6 +1009,39 @@
  	}
  
  	return nf_flow_xmit_v4(skb, tuplehash, state, ip_daddr);
@@ -306,7 +311,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  }
  
  static unsigned int
-@@ -1343,21 +1386,14 @@
+@@ -1343,21 +1390,14 @@
  	return nf_flow_queue_xmit(state->net, skb, &xmit);
  }
  
@@ -331,7 +336,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  
  	if (unlikely(tuplehash->tuple.out_tun.active)) {
  		const struct flow_offload_out_tunnel *out_tun =
-@@ -1382,6 +1418,39 @@
+@@ -1382,6 +1422,39 @@
  	}
  
  	return nf_flow_xmit_v6(skb, tuplehash, state, ip6_daddr);
@@ -371,3 +376,48 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  }
  
  static unsigned int
+--- a/net/netfilter/nf_flow_table_inet.c
++++ b/net/netfilter/nf_flow_table_inet.c
+@@ -12,24 +12,28 @@
+ nf_flow_offload_inet_hook(void *priv, struct sk_buff *skb,
+ 			  const struct nf_hook_state *state)
+ {
+-	struct vlan_ethhdr *veth;
+-	__be16 proto;
++	const struct vlan_hdr *vhdr;
++	__be16 proto = skb->protocol;
++	u32 offset = 0;
++	int encaps = skb_vlan_tag_present(skb) ? 1 : 0;
+ 
+-	switch (skb->protocol) {
+-	case htons(ETH_P_8021Q):
+-		if (!pskb_may_pull(skb, skb_mac_offset(skb) + sizeof(*veth)))
++	while (encaps < NF_FLOW_TABLE_ENCAP_MAX &&
++	       (proto == htons(ETH_P_8021Q) ||
++		proto == htons(ETH_P_8021AD))) {
++		if (!pskb_may_pull(skb, offset + VLAN_HLEN))
+ 			return NF_ACCEPT;
+ 
+-		veth = (struct vlan_ethhdr *)skb_mac_header(skb);
+-		proto = veth->h_vlan_encapsulated_proto;
+-		break;
+-	case htons(ETH_P_PPP_SES):
+-		if (!nf_flow_pppoe_proto(skb, &proto))
++		vhdr = (const struct vlan_hdr *)(skb_network_header(skb) +
++						 offset);
++		proto = vhdr->h_vlan_encapsulated_proto;
++		offset += VLAN_HLEN;
++		encaps++;
++	}
++
++	if (proto == htons(ETH_P_PPP_SES)) {
++		if (encaps >= NF_FLOW_TABLE_ENCAP_MAX ||
++		    !nf_flow_pppoe_proto_off(skb, offset, &proto))
+ 			return NF_ACCEPT;
+-		break;
+-	default:
+-		proto = skb->protocol;
+-		break;
+ 	}
+ 
+ 	switch (proto) {

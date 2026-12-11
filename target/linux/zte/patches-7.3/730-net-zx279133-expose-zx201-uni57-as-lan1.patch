@@ -16,7 +16,7 @@ routing, and indirect flowtable / WAN vport ownership.
  	u8 primary_xmac_index;
  	u8 primary_hw_port;
  	struct zx279133_phys_port phys_ports[ZX279133_MAX_PHYS_PORTS];
-@@ -1663,6 +1664,7 @@
+@@ -1666,6 +1667,7 @@
  void zx279133_shutdown(struct zx279133_eth *eth);
  void zx279133_miniolt_update_carrier(struct zx279133_eth *eth);
  int zx279133_miniolt_register(struct zx279133_eth *eth);
@@ -292,7 +292,7 @@ routing, and indirect flowtable / WAN vport ownership.
  	.ndo_stop		= zx279133_stop,
 --- a/drivers/net/ethernet/zte/zx279133-main.c
 +++ b/drivers/net/ethernet/zte/zx279133-main.c
-@@ -2105,10 +2105,25 @@
+@@ -2117,10 +2117,25 @@
  		return dev_err_probe(dev, ret,
  				     "failed to populate LAN child devices\n");
  
@@ -398,7 +398,7 @@ routing, and indirect flowtable / WAN vport ownership.
  
 --- a/drivers/net/ethernet/zte/zx279133-offload-api.c
 +++ b/drivers/net/ethernet/zte/zx279133-offload-api.c
-@@ -541,7 +541,8 @@
+@@ -542,7 +542,8 @@
  		return -ENODEV;
  	for (depth = 0; cur && is_vlan_dev(cur) && depth < 4; depth++)
  		cur = vlan_dev_real_dev(cur);
@@ -408,7 +408,7 @@ routing, and indirect flowtable / WAN vport ownership.
  		*hw_port = eth->primary_hw_port;
  		if (base_dev)
  			*base_dev = cur;
-@@ -611,7 +612,9 @@
+@@ -612,7 +613,9 @@
  	} else if (is_vlan_dev(dev)) {
  		dev = vlan_dev_real_dev(dev);
  	}
@@ -419,7 +419,7 @@ routing, and indirect flowtable / WAN vport ownership.
  	    dev == READ_ONCE(eth->pon_ndev))
  		return true;
  	for (i = 0; i < ARRAY_SIZE(eth->phys_ports); i++)
-@@ -780,7 +783,9 @@
+@@ -781,7 +784,9 @@
  			*gemport = 0;
  			return ZX279133_FLOW_PORT_NONE;
  		}
@@ -430,7 +430,7 @@ routing, and indirect flowtable / WAN vport ownership.
  			*gemport = ZX279133_ZX201_UNI_PORT;
  		/* All direct Ethernet WAN ports egress via SSCH (8 queues) */
  		if (role == ZX279133_FLOW_PORT_WAN && pon_tcont)
-@@ -2965,7 +2970,9 @@
+@@ -2966,7 +2971,9 @@
  		   hw_port < ARRAY_SIZE(snap.lan_subif_idx) &&
  		   !snap.lan_subif_idx[hw_port] &&
  		   (snap.lan_port_mask & BIT(hw_port))) {
@@ -441,7 +441,7 @@ routing, and indirect flowtable / WAN vport ownership.
  			    ZX279133_ZX201_UNI_PORT : hw_port;
  		*br_bit = (u8)BIT(match_k);
  		ok = true;
-@@ -2981,7 +2988,8 @@
+@@ -2982,7 +2989,8 @@
  		    (snap.lan_tag_mask & BIT(hw_port)) &&
  		    snap.lan_subif_idx[hw_port] == port_ifindex) {
  			*npu_port = (eth->zx201_tagging &&
@@ -451,7 +451,7 @@ routing, and indirect flowtable / WAN vport ownership.
  				    ZX279133_ZX201_UNI_PORT : hw_port;
  			*br_bit = (u8)BIT(match_k);
  			ok = true;
-@@ -3644,10 +3652,14 @@
+@@ -3645,10 +3653,14 @@
  			if (eth->ndev &&
  			    (wan_mask & BIT(eth->primary_hw_port)) &&
  			    ((pass == 0) == (eth->primary_hw_port == active_wan)) &&
@@ -468,7 +468,7 @@ routing, and indirect flowtable / WAN vport ownership.
  			for (i = 0; i < ARRAY_SIZE(eth->phys_ports); i++) {
  				ndev = eth->phys_ports[i].ndev;
  				if (ndev &&
-@@ -4162,8 +4174,13 @@
+@@ -4175,8 +4187,13 @@
  		    !netif_is_bridge_port(ndev))
  			n += sysfs_emit_at(buf, n, "%s ", ndev->name);
  		rcu_read_unlock();
