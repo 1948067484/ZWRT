@@ -139,10 +139,11 @@ jobs:
             echo "# CONFIG_PACKAGE_luci-i18n-zte-mtwifi-zh-cn is not set"
             echo "CONFIG_PACKAGE_kmod-zte-npu=y"
 
-            # Prism SB（sing-box 版）：核心改为源码编译 1.14.8，面板照旧
+            # 网页面板用双核版 luci-app-prism（Mihomo + sing-box），不再要 prism-sb 单独版
+            echo "CONFIG_PACKAGE_luci-app-prism=y"
+            echo "# CONFIG_PACKAGE_luci-app-prism-sb is not set"
+            # sing-box 核心：ZTE zxsec 版源码编译（含 /dev/zx279133-sec 硬件加密扩展）
             echo "CONFIG_PACKAGE_sing-box-zte-core=y"
-            echo "CONFIG_PACKAGE_luci-app-prism-sb=y"
-            echo "# CONFIG_PACKAGE_luci-app-prism is not set"
 
             # 内核侧依赖：TUN + nftables tproxy 栈（透明代理必需）
             echo "CONFIG_PACKAGE_kmod-npu-tun=y"
@@ -181,14 +182,14 @@ jobs:
           grep -q "CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615av5=y" .config \
             || { echo "G7615AV5 profile 未生效，检查 target/board 配置"; exit 1; }
 
-          for pkg in kmod-mt7915e kmod-mt7916-firmware wpad-openssl zte-wlan-caldata sing-box-zte-core luci-app-prism-sb kmod-nft-core kmod-nft-tproxy kmod-nft-socket nftables-json ip-full etherwake luci-app-wol ddns-go luci-app-ddns-go; do
+          for pkg in kmod-mt7915e kmod-mt7916-firmware wpad-openssl zte-wlan-caldata sing-box-zte-core luci-app-prism kmod-nft-core kmod-nft-tproxy kmod-nft-socket nftables-json ip-full etherwake luci-app-wol ddns-go luci-app-ddns-go; do
             grep -q "CONFIG_PACKAGE_${pkg}=y" .config \
               || { echo "缺少关键包: ${pkg}"; exit 1; }
           done
 
-          # Prism SB 与 mihomo 版 Prism 会争用 TUN/端口/nftables，不能同时启用
-          if grep -q "CONFIG_PACKAGE_luci-app-prism=y" .config; then
-            echo "错误：luci-app-prism 与 luci-app-prism-sb 不能同时启用"
+          # 只保留双核面板 luci-app-prism，禁止回退成 prism-sb 单独版
+          if grep -q "CONFIG_PACKAGE_luci-app-prism-sb=y" .config; then
+            echo "错误：不应再启用 luci-app-prism-sb（已改用双核 luci-app-prism）"
             exit 1
           fi
 
@@ -240,8 +241,11 @@ jobs:
             fi
             grep -q '^sing-box-zte-core' "${MANIFEST}" \
               || { echo "manifest 中没有 sing-box-zte-core"; exit 1; }
-            grep -q '^luci-app-prism-sb' "${MANIFEST}" \
-              || { echo "manifest 中没有 luci-app-prism-sb（网页面板）"; exit 1; }
+            grep -q '^luci-app-prism' "${MANIFEST}" \
+              || { echo "manifest 中没有 luci-app-prism（双核面板）"; exit 1; }
+            if grep -q '^luci-app-prism-sb' "${MANIFEST}"; then
+              echo "错误：manifest 中仍有 luci-app-prism-sb"; exit 1
+            fi
           else
             echo "未生成 manifest，跳过包清单检查"
           fi
