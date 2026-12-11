@@ -98,6 +98,18 @@ jobs:
           restore-keys: |
             ccache-g7615av5-
 
+      - name: 恢复交叉工具链缓存（跳过 toolchain / host 重建）
+        uses: actions/cache@v4
+        with:
+          path: |
+            staging_dir
+            build_dir/host
+            build_dir/toolchain-*
+          key: owrt-toolchain-${{ hashFiles('feeds.conf.default') }}-${{ github.run_id }}
+          restore-keys: |
+            owrt-toolchain-${{ hashFiles('feeds.conf.default') }}-
+            owrt-toolchain-
+
       - name: 更新并安装 feeds
         run: |
           ./scripts/feeds update -a
