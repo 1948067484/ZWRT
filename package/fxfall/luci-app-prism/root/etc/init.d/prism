@@ -94,6 +94,7 @@ boot() {
 
 start_service() {
 	local enabled core_bin core_type npu_offload
+	local quic_rx_batch quic_stream_borrow quic_tx_arena core_env
 	kill_stale_postup
 
 	config_load prism
@@ -109,6 +110,14 @@ start_service() {
 		*) core_type="mihomo" ;;
 	esac
 	config_get_bool npu_offload config npu_offload 1
+	config_get_bool quic_rx_batch config quic_rx_batch 0
+	config_get_bool quic_stream_borrow config quic_stream_borrow 0
+	config_get_bool quic_tx_arena config quic_tx_arena 0
+	if [ "$npu_offload" -eq 0 ]; then
+		quic_rx_batch=0
+		quic_stream_borrow=0
+		quic_tx_arena=0
+	fi
 
 	if [ ! -c /dev/net/tun ]; then
 		modprobe tun >/dev/null 2>&1 || insmod tun >/dev/null 2>&1 || true
@@ -139,8 +148,17 @@ start_service() {
 		logger -t prism "starting mihomo core: $core_bin -d $RUNTIME_DIR -f $RUNTIME_DIR/config.yaml (npu_offload=$npu_offload)"
 		procd_set_param command "$core_bin" -d "$RUNTIME_DIR" -f "$RUNTIME_DIR/config.yaml"
 	fi
+	core_env=""
 	if [ "$npu_offload" -eq 0 ]; then
-		procd_set_param env MIHOMO_NO_HW_SEC=1 SINGBOX_NO_HW_SEC=1 PRISM_NO_HW_SEC=1
+		core_env="MIHOMO_NO_HW_SEC=1 SINGBOX_NO_HW_SEC=1 PRISM_NO_HW_SEC=1"
+	fi
+	if [ "$core_type" = "singbox" ]; then
+		[ "$quic_rx_batch" -eq 1 ] && core_env="${core_env:+$core_env }ZXSEC_QUIC_RX_BATCH=1"
+		[ "$quic_stream_borrow" -eq 1 ] && core_env="${core_env:+$core_env }ZXSEC_QUIC_STREAM_BORROW=1"
+		[ "$quic_tx_arena" -eq 1 ] && core_env="${core_env:+$core_env }ZXSEC_QUIC_TX_ARENA=1"
+	fi
+	if [ -n "$core_env" ]; then
+		procd_set_param env $core_env
 	fi
 	procd_set_param limits nofile="65535 65535"
 	procd_set_param respawn 3600 5 5
