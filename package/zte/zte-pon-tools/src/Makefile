@@ -8,23 +8,24 @@ override CFLAGS += -std=c11 -D_GNU_SOURCE -g -fno-omit-frame-pointer \
 override LDFLAGS += -Wl,--gc-sections
 
 POND_OBJS := uci_cfg.o omci_mib.o omci_flow.o epon_oam.o main.o
-PONCTL_OBJS := uci_cfg.o ponctl_multi.o pon_calibrate.o ponctl_main.o
+PONCTL_OBJS := uci_cfg.o ponctl.o
+PONCAL_OBJS := uci_cfg.o pon_calibrate.o pon_calib_bin.o
 
-all: zte-pond zte-ponctl
+all: zte-pond zte-ponctl zte-pon-calibrate
 
 zte-pond: $(POND_OBJS)
 	$(LD_CC) $(LDFLAGS) -o $@ $(POND_OBJS) -lm
 
 zte-ponctl: $(PONCTL_OBJS)
-	$(LD_CC) $(LDFLAGS) -o $@ $(PONCTL_OBJS) -lztecore -lm
+	$(LD_CC) $(LDFLAGS) -o $@ $(PONCTL_OBJS) -lm
 
-ponctl_multi.o: ponctl.c zte_pond.h
-	$(CC) $(CFLAGS) $(CPPFLAGS) -DZTE_CORE_MULTICALL=1 -c -o $@ $<
+zte-pon-calibrate: $(PONCAL_OBJS)
+	$(LD_CC) $(LDFLAGS) -o $@ $(PONCAL_OBJS) -lztecore -lm
 
 %.o: %.c zte_pond.h
 	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $<
 
 clean:
-	rm -f *.o zte-pond zte-ponctl
+	rm -f *.o zte-pond zte-ponctl zte-pon-calibrate
 
 .PHONY: all clean

@@ -7,7 +7,7 @@
 #endif
 #endif
 
-#include "zte_core.h"
+#include "sqm_ctl_internal.h"
 
 #include <ctype.h>
 #include <dirent.h>

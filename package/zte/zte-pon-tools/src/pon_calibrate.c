@@ -1463,23 +1463,32 @@ static void mount_all_calib_sources(struct calib_mount mounts[MAX_CALIB_MOUNTS],
 int zte_pon_calibrate_main(int argc, char **argv)
 {
 	bool force = false;
+	bool bin_mode = false;
+	const char *bin_blob = NULL;
 	const char *step_arg = "all";
 	int bus_arg = -1;
 
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "--force") || !strcmp(argv[i], "-f"))
 			force = true;
+		else if (!strcmp(argv[i], "--bin"))
+			bin_mode = true;
 		else if (!strcmp(argv[i], "--step") && i + 1 < argc)
 			step_arg = argv[++i];
 		else if (!strcmp(argv[i], "--bus") && i + 1 < argc)
 			bus_arg = atoi(argv[++i]);
 		else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
-			printf("Usage: zte-pon-calibrate [--force] [--bus N] [--step all|1..8] [bus]\n");
+			printf("Usage: zte-pon-calibrate [--force] [--bin <blob>] [--bus N] [--step all|1..8] [bus]\n");
 			return 0;
+		} else if (bin_mode && !bin_blob && argv[i][0] != '-') {
+			bin_blob = argv[i];
 		} else if (isdigit((unsigned char)argv[i][0]) && bus_arg < 0) {
 			bus_arg = atoi(argv[i]);
 		}
 	}
+
+	if (bin_mode)
+		return zte_ponctl_calibrate_bin_run(bin_blob, bus_arg, force, NULL);
 
 	/* Acquire directory lock compatible with zte_is_calib_lock_active() */
 	char lock_dir[384] = "";
@@ -1736,3 +1745,10 @@ out_cleanup:
 	return exit_rc;
 }
 
+
+#ifndef ZTE_CORE_MULTICALL
+int main(int argc, char **argv)
+{
+	return zte_pon_calibrate_main(argc, argv);
+}
+#endif

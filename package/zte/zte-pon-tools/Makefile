@@ -2,7 +2,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=zte-pon-tools
-PKG_VERSION:=2.2
+PKG_VERSION:=3.0
 PKG_RELEASE:=1
 PKG_FILE_DEPENDS:=$(CURDIR)/files $(CURDIR)/src
 PKG_LICENSE:=GPL-2.0-only
@@ -58,7 +58,7 @@ define Package/zte-pon-tools/install
 	$(INSTALL_BIN) ./files/zte-onu-bridge-test $(1)/usr/sbin/zte-onu-bridge-test
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/zte-pond $(1)/usr/sbin/zte-pond
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/zte-ponctl $(1)/usr/sbin/zte-ponctl
-	$(LN) zte-ponctl $(1)/usr/sbin/zte-pon-calibrate
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/zte-pon-calibrate $(1)/usr/sbin/zte-pon-calibrate
 	$(LN) ../sbin/zte-pond $(1)/usr/bin/zte-pondctl
 	$(LN) ../sbin/zte-pond $(1)/usr/bin/pondctl
 endef

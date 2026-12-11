@@ -12,23 +12,25 @@ LIB_OBJS := \
 	zte_core_common.o \
 	wan_ports.o
 
-APP_OBJS := \
-	zte_core_main.o \
-	client_limits.o
-
-all: libztecore.a zte-core
+all: libztecore.a zte-core zte-client-limits zx279133-wan-ports
 
 libztecore.a: $(LIB_OBJS)
 	rm -f $@
 	$(AR) rcs $@ $(LIB_OBJS)
 
-zte-core: $(APP_OBJS) libztecore.a
-	$(LD_CC) $(LDFLAGS) -o $@ $(APP_OBJS) libztecore.a
+zte-core: zte_core_main.o
+	$(LD_CC) $(LDFLAGS) -o $@ $^
+
+zte-client-limits: client_limits_main.o client_limits.o libztecore.a
+	$(LD_CC) $(LDFLAGS) -o $@ client_limits_main.o client_limits.o libztecore.a
+
+zx279133-wan-ports: wan_ports_main.o libztecore.a
+	$(LD_CC) $(LDFLAGS) -o $@ wan_ports_main.o libztecore.a
 
 %.o: %.c zte_core.h
 	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $<
 
 clean:
-	rm -f *.o libztecore.a zte-core
+	rm -f *.o libztecore.a zte-core zte-client-limits zx279133-wan-ports
 
 .PHONY: all clean
