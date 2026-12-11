@@ -212,6 +212,16 @@ jobs:
           set -o pipefail
           make -j"$(nproc)" 2>&1 | tee build.log
 
+      - name: 统计工作区体积
+        if: always()
+        run: |
+          echo "=== 各目录体积 ==="
+          du -sh dl staging_dir build_dir tmp bin 2>/dev/null || true
+          echo "=== build_dir 明细 Top10 ==="
+          du -sh build_dir/* 2>/dev/null | sort -rh | head -10 || true
+          echo "=== 磁盘 ==="
+          df -h /
+
       - name: 上传构建日志
         if: always()
         uses: actions/upload-artifact@v4
