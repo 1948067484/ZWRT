@@ -127,10 +127,19 @@ jobs:
             echo "# CONFIG_PACKAGE_luci-i18n-zte-mtwifi-zh-cn is not set"
             echo "CONFIG_PACKAGE_kmod-zte-npu=y"
 
-            # Prism SB（sing-box 版）及独立核心；不要同时启用 mihomo 版 Prism
+            # Prism SB（sing-box 版）：核心改为源码编译 1.14.8，面板照旧
             echo "CONFIG_PACKAGE_sing-box-zte-core=y"
             echo "CONFIG_PACKAGE_luci-app-prism-sb=y"
             echo "# CONFIG_PACKAGE_luci-app-prism is not set"
+
+            # 内核侧依赖：TUN + nftables tproxy 栈（透明代理必需）
+            echo "CONFIG_PACKAGE_kmod-npu-tun=y"
+            echo "CONFIG_PACKAGE_kmod-nft-core=y"
+            echo "CONFIG_PACKAGE_kmod-nft-tproxy=y"
+            echo "CONFIG_PACKAGE_kmod-nft-socket=y"
+            echo "CONFIG_PACKAGE_nftables-json=y"
+            echo "CONFIG_PACKAGE_ip-full=y"
+            echo "CONFIG_PACKAGE_ca-bundle=y"
 
             # 网络工具：Wake-on-LAN 与 DDNS-Go
             echo "CONFIG_PACKAGE_etherwake=y"
@@ -160,7 +169,7 @@ jobs:
           grep -q "CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615av5=y" .config \
             || { echo "G7615AV5 profile 未生效，检查 target/board 配置"; exit 1; }
 
-          for pkg in kmod-mt7915e kmod-mt7916-firmware wpad-openssl zte-wlan-caldata sing-box-zte-core luci-app-prism-sb etherwake luci-app-wol ddns-go luci-app-ddns-go; do
+          for pkg in kmod-mt7915e kmod-mt7916-firmware wpad-openssl zte-wlan-caldata sing-box-zte-core luci-app-prism-sb kmod-nft-core kmod-nft-tproxy kmod-nft-socket nftables-json ip-full etherwake luci-app-wol ddns-go luci-app-ddns-go; do
             grep -q "CONFIG_PACKAGE_${pkg}=y" .config \
               || { echo "缺少关键包: ${pkg}"; exit 1; }
           done
@@ -217,6 +226,10 @@ jobs:
               echo "错误：manifest 中混入了厂商闭源 mtwifi 驱动"
               exit 1
             fi
+            grep -q '^sing-box-zte-core' "${MANIFEST}" \
+              || { echo "manifest 中没有 sing-box-zte-core"; exit 1; }
+            grep -q '^luci-app-prism-sb' "${MANIFEST}" \
+              || { echo "manifest 中没有 luci-app-prism-sb（网页面板）"; exit 1; }
           else
             echo "未生成 manifest，跳过包清单检查"
           fi
@@ -265,6 +278,8 @@ jobs:
 
             - Commit: `${{ github.sha }}`
             - Actions Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+            - 代理组件: sing-box 1.14.8 由源码编译（装为 /usr/bin/sing-box-zte）+ luci-app-prism-sb 面板
+            - 内核侧: kmod-npu-tun / kmod-nft-core / kmod-nft-tproxy / kmod-nft-socket + nftables-json
             - 无线驱动: 上游原生 mt76 / mt7915e（MT7916，含 0-CPU WOE 补丁）
             - 校准数据: zte-wlan-caldata（只读提取 wlan 分区）
             - 包含: squashfs 固件、initramfs、manifest、sha256sums
