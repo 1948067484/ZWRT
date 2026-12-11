@@ -12,7 +12,7 @@ PKG_VERSION:=1.14.8-zxsec.2
 PKG_RELEASE:=1
 
 PKG_SOURCE:=sing-box-zte-$(PKG_VERSION).tar.gz
-PKG_SOURCE_URL:=https://codeload.github.com/v62p7w24s9-pixel/sing-box-zte/tar.gz/refs/tags/v$(PKG_VERSION)
+PKG_SOURCE_URL:=https://codeload.github.com/v62p7w24s9-pixel/sing-box-zte/tar.gz/refs/tags/v$(PKG_VERSION)?
 PKG_HASH:=c8a7d443e2af6dba6d151fa0e12cbee60a8d0effa7a091850f4a6ebd455a9982
 
 PKG_LICENSE:=GPL-3.0-or-later
