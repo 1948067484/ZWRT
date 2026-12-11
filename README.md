@@ -1,10 +1,60 @@
 <img src="https://avatars.githubusercontent.com/u/53193414?s=200&v=4" alt="ImmortalWrt logo" width="140" height="140" align="right">
 
-# ImmortalWrt for ZTE ZX279133 / ZX279132
+# ZWRT (`next` 测试分支) — ImmortalWrt for ZTE ZX279133 / ZX279132
 
-基于 [ImmortalWrt](https://github.com/immortalwrt/immortalwrt) `v25.12.1` 与 **Linux 7.3.8** 内核，面向中兴 **ZX279133 / ZX279132 (ARM64 Cortex-A53)** 路由与光猫家族的开源统一适配分支。
+基于 [ImmortalWrt](https://github.com/immortalwrt/immortalwrt) `v25.12.1` 与 **Linux 7.3.8** 内核，面向中兴 **ZX279133 / ZX279132 (ARM64 Cortex-A53)** 路由与光猫家族的开源统一适配项目。
 
 所有机型均遵循标准 ImmortalWrt 目录与构建规范，无需额外脚本或自定义 `defconfig`，直接通过 `make menuconfig` 选择机型即可编译产出可刷写固件。
+
+> [!WARNING]
+> **当前默认分支为 `next`（测试中，未来将取代 `master`）**
+> - 本分支为 **ZWRT Next v3.0** 架构重构分支，将作为未来 ZWRT 的新一代底层基础。
+> - **当前仅用于公开测试与实机验证**，在各机型充分测试稳定、确认无问题后，将正式取代原 `master` 分支。
+> - 如需获取此前的稳定版源码，请切换至 `master` 分支（`git clone -b master https://github.com/fxfall/ZWRT.git`）；欢迎测试用户通过 Issue 反馈问题并附上 `zwrt-ppu-selftest` 自检结果。
+
+---
+
+## `next` 分支核心改动（ZWRT Next v3.0）
+
+相较于原 `master` 分支，`next` 分支完成了底层 NPU 微码、软件包架构与驱动抽象的全面重构：
+
+1. **ZFP（ZWRT Fast-Path）微码架构重构与 4-Zone 槽位重规划**：将原有 `D-04..D-22` 编号全面统一为语义化 `zfp-*` / `ZFP_*` 加速器，按 **Zone G / Zone E1 / Zone E2 + 2,444 槽黄金预留区** 紧凑排布；按硬件能力按需加载，未启用功能与无对应外设的机型自动清零至 `IDLE`（零槽位占用）。
+2. **`zte-core` 7 包域解耦与一站式自检**：将原单体 `zte-core` 拆分为 7 个独立原生 ELF/APK 软件包（`zte-core` 兼容垫片 + `zwrt-ppu-selftest`、`zte-client-limits`、`zte-wan-ports`、`npu-qos`、`sqm-npu-policy`、`zte-pon-tools` 含独立 `zte-pon-calibrate`、`zte-fwslot`），新增 `zwrt-ppu-selftest` 覆盖全部 ZFP 加速器与硬件通路健康验收。
+3. **驱动去品牌化与 PHY / PON SerDes 抽象解耦**：共享直连光猫以太网驱动与设备树统一去品牌化为通用 `zx279133-ge`（保留 `STAR SG350H` 兼容）；解耦 `ZX279201` 中的 2.5G C45/C22 PHY（`RTL8221B` / `RTL8226` / `YT8821`）辅助逻辑，提炼 12 组声明式 PON SerDes HAL（`zx279133-pon-serdes.c`）。
+4. **隧道与叠加链路硬件转发增强**：修复叠加 VLAN + PPPoE + 隧道内联封解包与预封装 GSO 分片，默认启用单通 4in6 / PPPoE+4in6 ZCAM 硬件封装（`zfp-tnl`）、隧道内层 IP 对称哈希 RSS（`zfp-tnl-rss`）与 IPv6 地址变更自动驱逐流表。
+5. **FTTR / Mesh 预留与二层无线加固**：预留 FTTR `UNI56`（`zfp-mesh`）快转通路，隔离 802.11s `MESH_POINT` 与 WLTBL，豁免 4-addr WDS 回程客户端隔离，为 `zfp-l2b` 增加 STP `BR_STATE_FORWARDING` 防环守卫，并新增 `ZTE_NPU_CTL_IOC_MESH_ROAM`。
+6. **发行版标识统一**：默认系统标识、主机名与无线 SSID 统一为 `ZWRT 25.12-SNAPSHOT` 与 `ZWRT-2G` / `ZWRT-5G`，并移除无效目标 `packages.adb` APK 源。
+
+---
+
+## ZFP（ZWRT Fast-Path）硬件加速器介绍
+
+`next` 分支将 NPU PPU 微码划分为三大扩展区与 2,444 槽 `< 8192` 黄金预留区，所有加速模块统一以 `zfp-*` 命名，可在实机执行 `zwrt-ppu-selftest`（支持 `--toggle-test` 无损动态切换测试）核验加载状态：
+
+- **Zone G（`PC 5272..8191`，2,920 槽）**：`< 8192` 条件分支黄金核心区（含 `PC 5748..8191` 共 2,444 槽连续预留）。
+- **Zone E1（`PC 8192..10799`，2,608 槽）**：通用 `>= 8192` 扩展池（RSS、ONU/PPPoE、OMCI 及 `ZX279132` 专用入口）。
+- **Zone E2（`PC 10800..12207`，1,408 槽）**：加速器 `>= 8192` 扩展池（SQM/ACL、互斥 WOE 覆盖区、L2B/USB/Mesh/隧道及 TUN/分片）。
+
+| ZFP 模块 | 所在区域 / PC 范围 | 核心功能说明 | 加载与硬件门控策略 |
+| :--- | :--- | :--- | :--- |
+| **`zfp-rss`** | Zone E1 (`8192..8907`) | 硬件接收流哈希分发（RX RSS），多核负载均衡并协同 `zfp-tun` 分流队列 | 全机型默认启用 |
+| **`zfp-esp`** | Zone G (`5272..5303`) | IPsec ESP 硬件接收分流与 GRO 卸载，联动 BTTL SEC 硬件加解密 | 全机型默认启用 |
+| **`zfp-pppoe`** / **`zfp-onu`** | Zone G (`5304..5315`)<br>Zone E1 (`8908..8943`) | PPPoE 与直连 ONU 光口硬件封解包及快转分发入口 | 全机型 / 直连光猫按需启用 |
+| **`zfp-omci`** | Zone E1 (`8944..8955`) | 原生光猫 OMCI 管理通道 IDM 硬件收发加速 | 仅 PON 机型启用；非 PON 机型 0 槽 IDLE |
+| **`zfp-l2b`** / **`zfp-l2b-epon`** / **`zfp-l2b-wifi`** | Zone G (`5356..5639`)<br>Zone E2 (`11100..`) | 纯二层透明桥、LAN↔LAN、EPON 裸桥及有线↔无线二层单播硬件快转（替代原 `D-13 v2` / `D-21`），带 STP 转发态守卫 | 按桥接模式动态加载；纯 L3 模式下自动清零回 IDLE |
+| **`zfp-tnl`** | Zone G (`5716..5723`)<br>Zone E2 (`11196..11199`) | 单通 / 双通 4in6、PPPoE+4in6 与 NAT66 的 ZCAM 硬件内联封装 | 全机型支持，默认启用 PPPoE+4in6 加速 |
+| **`zfp-tnl-rss`** | Zone G (`5724..5747`)<br>Zone E2 (`11200..11315`) | 隧道封装流量（4in6 / 6in4 / GRE 等）按内层五元组对称哈希 RSS 分发 | 全机型默认启用 |
+| **`zfp-sqm`** | Zone E2 (`10800..`) | NPU Smart SQM v5 硬件队列调度、2028 桶 PLCR 限速、DPI 与 USCH 遥测（原 `D-07`） | 支持无损动态开关（默认透传不降速） |
+| **`zfp-acl`** | Zone E2 (`10808..`) | 本地转发 ACL 与客户端级硬件限速控制（原 `D-14 v2`） | 随 `zte-client-limits` / NPU 策略联动 |
+| **`zfp-wifi`** / **`zfp-wmm`** | Zone E2 (`10800..10895`) | 无线硬件快转、Fake-IP 旁路、每 VAP 隔离/回环及 SQM→WMM DSCP 映射（原 `D-15` / `D-17`） | 仅带 Wi-Fi 硬件机型启用 |
+| **`zfp-woe-mtk`** / **`zfp-woe-qca`** | Zone G (`5640..5715`)<br>Zone E2 (`10896..11099`) | 0-CPU WOE 无线硬件卸载互斥覆盖区：MT7916（`mt76`）与 QCN9224（`ath12k`）独立适配 | 按无线芯片互斥加载；无 Wi-Fi 机型 0 槽 IDLE |
+| **`zfp-x2g5`** | Zone G (`5324..5355`)<br>Zone E2 (`11100..11179`) | `ZX279201` 伴随桥 10GBASE-R `UNI57` 2.5G 网口硬件卸载 | 仅配备 `ZX279201` 伴随桥机型启用 |
+| **`zfp-mesh`** | Zone E2 (`11180..11195`) | FTTR `UNI56` 及 802.11s / 4-addr WDS Mesh 回程与漫游硬件快转预留 | 伴随桥 / FTTR & Mesh 场景按需启用 |
+| **`zfp-usb`** | Zone E2 (`11136..11163`) | USB 网卡 / 外设 NPU 硬件回环快转（独立 vport 47 / SSCH Port 0） | 按设备树活跃 xHCI 节点动态门控加载 |
+| **`zfp-tun`** | Zone E2 (`11800..`) | 多 TUN 零 `sk_buff` XDP 直通与双栈 Fake-IP Bit-Trie 硬件分流（原 `D-04`），适配 Mihomo / Sing-box / Prism 等 | `ZX279133` 随 `kmod-npu-tun` 启用（`ZX279132` 跳过） |
+| **`zfp-frag`** | Zone E2 (`11856..11867`) | L3 MTU 检查与分片硬件协同处理（原 `D-12`） | 全机型默认启用 |
+
+---
 
 > [!IMPORTANT]
 > **Wi-Fi 驱动架构与机型实测状态说明**
@@ -64,7 +114,7 @@
 | **NPU 核心驱动** | `kmod-zte-npu`、`kmod-zte-fnoffload`、`kmod-npu-tun` | 全部机型 | NPU 硬件转发、flowtable 卸载与 XDP 加速 TUN 驱动（替代 `kmod-tun`） |
 | **板级网络驱动** | `kmod-zte-rtl8372n` | SR1010 / SR1010 Max | RTL8372N DSA 交换机与 10G Conduit 驱动 |
 | **板级光口驱动** | `kmod-zte-direct-ge`、`kmod-zte-npu-pon` | SG350H / HX5-9saLite / F7005MV3 / F7005TV3 / G7615 / G7615AV5 / SK-D849N CU / SK-D840N / F7615UV3b / G7615V2 / F7015UV3b / G7715V5 | 直连千兆口与原生 PON 光口驱动 |
-| **核心控制与加密** | `zte-core`、`zx-sec-ctl`、`libopenssl-devcrypto`、`kmod-tls` | 全部机型 | C11 多合一控制工具（`/dev/zx279133-ctl` 二进制 `ioctl`）、BTTL SEC/kTLS 硬件加速 |
+| **核心控制与加密** | `zte-core`、`zte-client-limits`、`zte-wan-ports`、`zx-sec-ctl`、`libopenssl-devcrypto`、`kmod-tls` | 全部机型 | 解耦后的域独立控制工具（`/dev/zx279133-ctl` 二进制 `ioctl`）、`zwrt-ppu-selftest` ZFP 自检、BTTL SEC/kTLS 硬件加速 |
 | **NPU SQM / DPI** | `npu-qos`、`sqm-npu-policy`、`luci-app-zte-sqm` | 全部机型 | NPU Smart SQM v5、ZOAF v2 应用识别/限速/配额、客户端行为统计与 `autorate` |
 | **原生 PON 管理** | `zte-pon-tools`、`luci-app-zte-pon` | SG350H / HX5-9saLite / F7005MV3 / F7005TV3 / G7615 / G7615AV5 / SK-D849N CU / SK-D840N / F7615UV3b / G7615V2 / F7015UV3b / G7715V5 | PON O1–O5 状态、光功率 DDM、BOSA 校准、OMCI、SN/MAC 修改与脱敏诊断导出 |
 | **原生 Wi-Fi 驱动** | `kmod-mt7915e`、`kmod-mt7916-firmware`、`wpad-openssl`、`zte-wlan-caldata`（MT7916）；`kmod-ath12k`、`ath12k-firmware-qcn9274`、`wpad-openssl`（QCN9224） | G7615AV5 / F7615UV3b / G7615V2 / G7615；G7715V5 | 上游开源 `mac80211/mt76`（0-CPU WOE + `D-21`）与 `ath12k` Wi-Fi 7 驱动、只读 `"wlan"` 校准提取及原生 LuCI 无线管理 |
