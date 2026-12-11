@@ -127,9 +127,9 @@ jobs:
             echo "# CONFIG_PACKAGE_luci-i18n-zte-mtwifi-zh-cn is not set"
             echo "CONFIG_PACKAGE_kmod-zte-npu=y"
 
-            # Prism SB（sing-box 版）及独立核心；不要同时启用 mihomo 版 Prism
-            echo "CONFIG_PACKAGE_sing-box-zte-core=y"
-            echo "CONFIG_PACKAGE_luci-app-prism-sb=y"
+            # 本构建剔除 sing-box（sb）整套：独立核心与 LuCI 面板都不进固件
+            echo "# CONFIG_PACKAGE_sing-box-zte-core is not set"
+            echo "# CONFIG_PACKAGE_luci-app-prism-sb is not set"
             echo "# CONFIG_PACKAGE_luci-app-prism is not set"
 
             # 网络工具：Wake-on-LAN 与 DDNS-Go
@@ -160,7 +160,7 @@ jobs:
           grep -q "CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615av5=y" .config \
             || { echo "G7615AV5 profile 未生效，检查 target/board 配置"; exit 1; }
 
-          for pkg in kmod-mt7915e kmod-mt7916-firmware wpad-openssl zte-wlan-caldata sing-box-zte-core luci-app-prism-sb etherwake luci-app-wol ddns-go luci-app-ddns-go; do
+          for pkg in kmod-mt7915e kmod-mt7916-firmware wpad-openssl zte-wlan-caldata etherwake luci-app-wol ddns-go luci-app-ddns-go; do
             grep -q "CONFIG_PACKAGE_${pkg}=y" .config \
               || { echo "缺少关键包: ${pkg}"; exit 1; }
           done
@@ -217,6 +217,10 @@ jobs:
               echo "错误：manifest 中混入了厂商闭源 mtwifi 驱动"
               exit 1
             fi
+            if grep -qE '^(sing-box-zte-core|luci-app-prism-sb|sing-box)' "${MANIFEST}"; then
+              echo "错误：manifest 中仍有 sing-box 组件，本次构建应当已移除"
+              exit 1
+            fi
           else
             echo "未生成 manifest，跳过包清单检查"
           fi
@@ -265,6 +269,7 @@ jobs:
 
             - Commit: `${{ github.sha }}`
             - Actions Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+            - 代理组件: 已移除 sing-box（不含 prism-sb）
             - 无线驱动: 上游原生 mt76 / mt7915e（MT7916，含 0-CPU WOE 补丁）
             - 校准数据: zte-wlan-caldata（只读提取 wlan 分区）
             - 包含: squashfs 固件、initramfs、manifest、sha256sums
