@@ -72,6 +72,7 @@ struct zte_npu_client_req {
 #define ZTE_NPU_FLOW_F_IN_DDR		(1U << 2)
 #define ZTE_NPU_FLOW_F_HAS_STAT		(1U << 3)
 #define ZTE_NPU_FLOW_F_POLICE_SET	(1U << 4)
+#define ZTE_NPU_FLOW_F_STAT_SHARED	(1U << 5)
 
 struct zte_npu_flow_record {
 	__u8  key[16];

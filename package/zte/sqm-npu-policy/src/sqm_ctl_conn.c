@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "sqm_ctl_internal.h"
 
+#ifndef ZTE_NPU_FLOW_F_STAT_SHARED
+#define ZTE_NPU_FLOW_F_STAT_SHARED	(1U << 5)
+#endif
+
 /* --- Live Hardware Connections Join (ZCAM/DDR + Conntrack + Prev Deltas) --- */
 static uint32_t ipv6_nppt_crc32(uint32_t crc, const uint8_t *data, size_t len)
 {
@@ -241,6 +245,7 @@ struct conn_item {
 	const char *cap_scope;
 	uint64_t cap_up_kbps;
 	uint64_t cap_down_kbps;
+	bool stat_shared;
 	uint64_t hash;
 };
 
@@ -492,7 +497,9 @@ int cmd_connections_json(void)
 					if (fr->flags & ZTE_NPU_FLOW_F_POLICE_SET)
 						ci->meter = (int)fr->meter_bucket;
 					if (fr->flags & ZTE_NPU_FLOW_F_HAS_STAT) {
-						if (m_orig) {
+						if (fr->flags & ZTE_NPU_FLOW_F_STAT_SHARED) {
+							ci->stat_shared = true;
+						} else if (m_orig) {
 							hw_orig_pk += fr->packets;
 							hw_orig_by += fr->bytes;
 						} else {
@@ -659,9 +666,11 @@ int cmd_connections_json(void)
 			      (unsigned long long)c->pps,
 			      (unsigned int)c->cap_id);
 		zc_buf_json_str(&jb, c->cap_scope ? c->cap_scope : "");
-		zc_buf_printf(&jb, ",\"cap_up_kbps\":%llu,\"cap_down_kbps\":%llu}",
+		zc_buf_printf(&jb,
+			      ",\"cap_up_kbps\":%llu,\"cap_down_kbps\":%llu,\"stat_scope\":\"%s\"}",
 			      (unsigned long long)c->cap_up_kbps,
-			      (unsigned long long)c->cap_down_kbps);
+			      (unsigned long long)c->cap_down_kbps,
+			      c->stat_shared ? "group" : "flow");
 	}
 	zc_buf_puts(&jb, "]}\n");
 
