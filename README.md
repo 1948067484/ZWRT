@@ -8,7 +8,7 @@
 
 > [!IMPORTANT]
 > **主线架构说明（ZWRT v4.0 — `ZFP V4.0` 三层全栈硬件加速与双 SoC 微码平权基线）**
-> - 当前 `master` 主线已正式升级为 **ZWRT v4.0（`ZFP V4.0`）** 架构：在四分区 `ZFP` 基本块微码闭环、7 包独立原生 ELF 解耦用户态与去品牌化通用驱动基线上，全面落地 **`nf_flow_table → fnoffload → npu` 三层无锁/保序硬件加速体系** 与 **`ZX279133` / `ZX279132` 双 SoC 微码能力平权**。
+> - 当前 **`next`** 分支已正式升级为 **ZWRT v4.0（`ZFP V4.0`）** 架构（`master` 保留旧版基线）：在四分区 `ZFP` 基本块微码闭环、7 包独立原生 ELF 解耦用户态与去品牌化通用驱动基线上，全面落地 **`nf_flow_table → fnoffload → npu` 三层无锁/保序硬件加速体系** 与 **`ZX279133` / `ZX279132` 双 SoC 微码能力平权**。
 > - **提交 Issue 必看**：请按本文下方 **[《测试接口、故障诊断与 Issue 提交规范》](#测试接口故障诊断与-issue-提交规范)** 先在实机运行 `zwrt-ppu-selftest --all` / `--all --json` 并附上对应模块调试输出。
 > - **提交 PR 与二次开发必看**：向本仓库提交任何新机型适配、驱动修复或插件 PR 前，**请务必先完整阅读 [`docs/new-device-and-pr-guide.md`](docs/new-device-and-pr-guide.md)**；凡涉及 NPU/PPU 微码必须严格遵守指令槽 **「登记 → 注册 → 销毁」** 全生命周期闭环。
 
@@ -282,7 +282,7 @@ dmesg | grep -Ei 'zx27913|npu|ppu|pon|woe|fnoffload|warn|bug|oops|panic' | tail 
 👉 **[`docs/new-device-and-pr-guide.md` — ZWRT（v4.0 / ZFP V4.0）新机型适配与 Pull Request 提交标准规范](docs/new-device-and-pr-guide.md)**
 
 提交 PR 的核心要求摘要：
-1. **对准 `master` 主线分支并采用通配准入与通用解耦范式**：构建系统已支持自动通配加载，新增社区机型允许直接增加纯源码设备树 `target/linux/zte/files/arch/arm64/boot/dts/zte/<soc>-<vendor>-<model>.dts` 与独立镜像文件 `target/linux/zte/image/boards/community/<vendor>_<model>.mk`；若同时需补充新外设支持或通用功能（如新 BOSA 校准、PHY / SerDes 参数、通用驱动或工具特性等），允许按通用抽象原则一并新增或扩展公共模块并建议分拆为独立 commit（**严禁把 `.dts` 写入内核补丁，严禁在 `02_network` / `01_leds` / C 驱动中硬编码单板特判，严禁继续使用已废弃的 `sg351-ge` 共用命名**）。
+1. **对准 `next` 主线分支并采用通配准入与通用解耦范式**：构建系统已支持自动通配加载，新增社区机型允许直接增加纯源码设备树 `target/linux/zte/files/arch/arm64/boot/dts/zte/<soc>-<vendor>-<model>.dts` 与独立镜像文件 `target/linux/zte/image/boards/community/<vendor>_<model>.mk`；若同时需补充新外设支持或通用功能（如新 BOSA 校准、PHY / SerDes 参数、通用驱动或工具特性等），允许按通用抽象原则一并新增或扩展公共模块并建议分拆为独立 commit（**严禁把 `.dts` 写入内核补丁，严禁在 `02_network` / `01_leds` / C 驱动中硬编码单板特判，严禁继续使用已废弃的 `sg351-ge` 共用命名**）。
 2. **严守原厂只读分区与首版安全引导红线**：必须基于真机 `cat /proc/mtd` 逐一核对并保护全部原厂引导与光/无线校准只读分区；尚未在真机完成闪存持久化与回退验证的机型，首版 PR 必须设置 `IMAGES :=` 仅生成 `initramfs.itb` 内存引导包。
 3. **补丁 `100% 0-offset` 归口折叠、7 包解耦边界与 `ZFP` 指令槽「登记 · 注册 · 销毁」门禁**：修改 `patches-7.3/` 必须保证 `make target/linux/{clean,prepare} QUILT=` 零 offset / 零 fuzz，且既有驱动修复须归口折叠回宿主补丁（严禁无序堆叠 `7xx-fix-*` 碎片补丁）；用户态修改严守 7 个独立包职责分离；PPU 微码改动必须严格执行四分区 `ZFP` 指令槽 **前置登记、编译期断言与 `-ESTALE` 原子注册、失活逆序摘钩排空并刷回 `IDLE` 销毁** 闭环（非 13-bit `CBR` 直接目标严禁占用 `< 8192` 黄金槽）。
 4. **随 PR 附上编译验证与实机 `zwrt-ppu-selftest` 报告**：按 [`docs/new-device-and-pr-guide.md`](docs/new-device-and-pr-guide.md) 第六节模板勾选核对清单并粘贴实机 `zwrt-ppu-selftest --all` / `--all --json` 输出。
