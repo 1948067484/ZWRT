@@ -1,6 +1,6 @@
-# ZWRT（v3.0 `master` 主线）新机型适配与 Pull Request 提交标准规范
+# ZWRT（v4.0 / `ZFP V4.0` `master` 主线）新机型适配与 Pull Request 提交标准规范
 
-本文档定义向 ZWRT `master` 主线（**ZWRT v3.0**，Linux `7.3.x` + 四分区 `ZFP` 硬件加速架构 + 7 包域解耦用户态）提交 **新机型适配、驱动修复、用户态工具与 LuCI 插件 Pull Request（PR）** 的统一工程标准与验收门禁。
+本文档定义向 ZWRT `master` 主线（**ZWRT v4.0**，Linux `7.3.x` + 四分区 `ZFP V4.0` 三层全栈硬件加速与双 SoC 微码平权架构 + 7 包域解耦用户态）提交 **新机型适配、驱动修复、用户态工具与 LuCI 插件 Pull Request（PR）** 的统一工程标准与验收门禁。
 
 > [!IMPORTANT]
 > **提交 PR 前请先阅读本文档全文**。凡违反下述分区保护、文件隔离、补丁 `0-offset` 归口折叠或 PPU 指令槽 **「登记 → 注册 → 销毁」** 生命周期红线的 PR 将无法直接合入。
@@ -9,13 +9,13 @@
 
 ## 一、PR 准入分级与目标分支规则
 
-1. **目标分支**：所有面向 `ZWRT v3.0`（四分区 `ZFP` 架构 + 7 包解耦用户态）的功能、修复与新机型 PR 请统一提交至 **`master`** 主线分支。
+1. **目标分支**：所有面向 `ZWRT v4.0`（四分区 `ZFP V4.0` 架构 + 7 包解耦用户态）的功能、修复与新机型 PR 请统一提交至 **`master`** 主线分支。
 2. **三级审核通道（Green / Yellow / Red）**：
 
 | 通道等级 | 涉及目录范围 | 核心准入要求 |
 | :--- | :--- | :--- |
 | **Green 通道**<br>*（社区新机型独立准入，优先快速合入）* | 新增单板 `.dts`、`image/boards/community/<vendor>_<model>.mk`（可选附 `docs/ttl-flash-<model>.md`、`README.md`） | 构建系统自动通配加载，纯板级适配直接增加 `.dts` + `community/*.mk` 即可；**若同时需补充新外设驱动或通用功能（如新 BOSA 校准、新 PHY / SerDes 参数、通用特性等），允许按通用抽象原则同步新增或扩展公共模块**（建议将通用功能提交与单板提交分拆为独立 commit，严禁写死单板 `board_name` 硬编码）；提供原厂分区与硬件实测采集证据。 |
-| **Yellow 通道**<br>*（用户态包与 LuCI 插件）* | `package/zte/*`、`package/fxfall/*`、`feeds/luci/*` | 严格遵守 `v3.0` **7 包 × 9 独立原生 ELF** 职责边界（严禁跨包拷贝源码或重新耦合回单体 `zte-core`，热路径/常驻守护零 `libm`）；C11 代码开启 `-Wall -Wextra -ffunction-sections -fdata-sections -Wl,--gc-sections` 零警告编译。 |
+| **Yellow 通道**<br>*（用户态包与 LuCI 插件）* | `package/zte/*`、`package/fxfall/*`、`feeds/luci/*` | 严格遵守 **7 包 × 9 独立原生 ELF** 职责边界（严禁跨包拷贝源码或重新耦合回单体 `zte-core`，热路径/常驻守护零 `libm`）；C11 代码开启 `-Wall -Wextra -ffunction-sections -fdata-sections -Wl,--gc-sections` 零警告编译。 |
 | **Red 通道**<br>*（内核补丁、公共 `.dtsi`、`ZFP` 微码、`base-files`）* | `target/linux/zte/patches-7.3/*`、`*.dtsi`、`config-7.3`、`target/linux/zte/base-files/*`、`include/*` | 建议先提交 Issue 说明根因；全部内核补丁必须满足干净树 `patch -p1 -F0` **`100% 0-offset / 0-fuzz`**，既有驱动 Bug 修复必须**归口折叠回所属宿主补丁**（严禁堆叠 `7xx-fix-*` 杂糅补丁）；每次开发触碰 PPU 微码必须严格执行 **`ZFP` 指令槽「登记 → 注册 → 销毁」全生命周期闭环** 并通过全机型回归自检。 |
 
 ---
@@ -43,25 +43,25 @@
 7. **PON 光口总线、Pad 驱动与 BOSA 校准源**：
    - 确认光模块 DDM `0x50/0x51` 所在的软件/硬件 I2C 引脚（`&pon_i2c` `scl-gpios` / `sda-gpios`）、原厂 `S45BSP_power_and_driver_cap` 对应 `vid` 的 `&pinctrl { zte,pad-cfg = <...>; }`、激光器供电/关断引脚 `&pon_port { txp-gpios = <...>; }` 极性，以及 BOSA 型号（`GN28L95/96/97`、`UX3360/61` 或 EEPROM 自加载）和校准文件所在分区。
 8. **Wi-Fi 无线芯片与校准数据**：
-   - **无 Wi-Fi 机型**：不启用 `&pcie0/1` 与 `&woe`（`v3.0` 自动识别为 `0-WOE`，执行槽位销毁擦除，黄金槽与扩展槽 WOE 区 100% 保持 `IDLE`）；
+   - **无 Wi-Fi 机型**：不启用 `&pcie0/1` 与 `&woe`（`ZFP V4.0` 自动识别为 `0-WOE`，执行槽位销毁擦除，黄金槽与扩展槽 WOE 区 100% 保持 `IDLE`）；
    - **MT7916 Wi-Fi 6 机型**：预留 `32 MiB` `woe_ddr_reserved: buffer@93000000` 并启用 `&pcie0/1`、`&msi0/1`、`&woe`（16B 描述符，**切勿**设置 `zte,woe-ext-desc-32b`），镜像包选装原生 `kmod-mt7915e` + `kmod-mt7916-firmware` + `wpad-openssl` + `zte-wlan-caldata`；
-   - **QCN9224 Wi-Fi 7 机型**：在 `&woe` / `&nppt` 按规范声明 `zte,woe-ext-desc-32b`（激活 `zfp-woe-qca` 32B 描述符互斥覆盖区）与 `kmod-ath12k`。
+   - **QCN9224 Wi-Fi 7 机型**：在 `&woe` / `&nppt` 按规范声明 `zte,woe-ext-desc-32b`（激活 `zfp-woe-qca` 32B 描述符互斥覆盖区与 TX 池故障 SER 在线自愈状态机）与 `kmod-ath12k`。
 9. **USB 控制器状态（关联 `zfp-usb` 槽位门控与销毁释放）**：
-   - `v3.0` 会根据设备树中是否存在 `status = "okay"` 的 xHCI 节点动态决定是否装载 `zfp-usb` 微码。**无物理 USB 接口的机型必须在 `.dts` 中显式将 `&usb2` 与 `&usb3` 设为 `status = "disabled"`**，触发 `zfp-usb` 槽位 `100% IDLE` 释放，避免白占指令槽。
+   - `ZFP V4.0` 会根据设备树中是否存在 `status = "okay"` 的 xHCI 节点动态决定是否装载 `zfp-usb` 微码。**无物理 USB 接口的机型必须在 `.dts` 中显式将 `&usb2` 与 `&usb3` 设为 `status = "disabled"`**，触发 `zfp-usb` 槽位 `100% IDLE` 释放，避免白占指令槽。
 10. **前面板 LED 与按键 GPIO**：
     - 区分 GPIO 直驱（`compatible = "gpio-leds"`）与串行移位寄存器（`compatible = "zte,zx279133-led-sr"`）；尚未在实机逐一点亮核实的候选引脚必须在注释中明确标注 `Candidate`，严禁伪造“已实机验证”注释。
 
 ---
 
-## 三、`v3.0` 新机型通配准入与通用功能扩展写法
+## 三、`v4.0` 新机型通配准入与通用功能扩展写法
 
 构建系统对 `target/linux/zte/files/arch/arm64/boot/dts/zte/*.dts` 与 `target/linux/zte/image/boards/community/*.mk` 采用自动通配加载：常规纯板级适配直接增加这两个独立文件即可生效，无需触碰 `image/Config.in` 或共享 `.mk`。若新机型同时涉及新型外设或通用功能提交（例如新增 BOSA 光芯片校准、新型 2.5G PHY / PON SerDes 参数、通用驱动或用户态功能增强），**允许按通用硬件抽象与设备树属性驱动原则同步新增或扩展公共模块**（建议将“通用功能/驱动提交”与“新机型板级提交”分拆为独立 commit）。
 
-### 3.1 `v3.0` 去型号化标准节点速查（严禁使用旧名）
+### 3.1 `v4.0` 去型号化标准节点速查（严禁使用旧名）
 
-`v3.0` 主线已彻底清除早期围绕单一机型命名的 `sg351` 共用前缀，编写新 `.dts` 与脚本时请严格使用右侧新规范名：
+自 `v3.0` 起主线已彻底清除早期围绕单一机型命名的 `sg351` 共用前缀，编写新 `.dts` 与脚本时请严格使用右侧新规范名：
 
-| 废弃旧写法（严禁在新 PR 中出现） | `v3.0` 标准写法 | 说明 |
+| 废弃旧写法（严禁在新 PR 中出现） | `v4.0` 标准写法 | 说明 |
 | :--- | :--- | :--- |
 | `&sg351_ge` / `"zte,zx279133-sg351-ge-ports"` | **`&direct_ge_ports`** | 公共 `.dtsi` 已统一提供，驱动为 `zx279133-ge.ko` |
 | `"zte,zx279133-sg351-pon"` | **`&pon_port`**（`"zte,zx279133-pon"` / `"zte,zx279132-pon"`） | 继承自 `zx27913{3,2}-xgpon-onu.dtsi` |
@@ -232,10 +232,10 @@ TARGET_DEVICES += vendor_modelname
 
 ---
 
-## 四、用户态软件包、内核补丁归口与 `ZFP` 指令槽全生命周期规范
+## 四、用户态软件包、内核补丁归口与 `ZFP V4.0` 指令槽全生命周期规范
 
 1. **用户态 7 包 × 9 独立原生 ELF 解耦架构边界**：
-   - `v3.0` 已将用户态拆分为 `zte-core`（`libztecore.a` SDK + 无 `libm` 纯 `execv` 兼容壳 + `zwrt-ppu-selftest`）、`zte-client-limits`、`zte-wan-ports`、`npu-qos`、`sqm-npu-policy`（`sqm-npu-autorate` 守护与 5 编译单元 `sqm-npu-ctl` 分离）、`zte-pon-tools`（`zte-pond`、`zte-ponctl`、`zte-pon-calibrate` 三进程分离）、`zte-fwslot`。
+   - 主线已将用户态拆分为 `zte-core`（`libztecore.a` SDK + 无 `libm` 纯 `execv` 兼容壳 + `zwrt-ppu-selftest`）、`zte-client-limits`、`zte-wan-ports`、`npu-qos`、`sqm-npu-policy`（`sqm-npu-autorate` 守护与 5 编译单元 `sqm-npu-ctl` 分离）、`zte-pon-tools`（`zte-pond`、`zte-ponctl`、`zte-pon-calibrate` 三进程分离）、`zte-fwslot`。
    - 修改对应功能时请直接在所属独立包内开发，**严禁跨包 `$(CP)` 拷贝源码或把业务代码重新塞回 `zte-core`**；热路径短命令与常驻守护（`zte-wan-ports`、`zte-client-limits`、`npu-qos`、`sqm-npu-autorate`、`zte-fwslot`）严禁引入 `libm` 等不必要的大型外部动态库依赖；硬件专属包严禁设 `DEFAULT:=y`。
 2. **多厂商 2.5G PHY 与 PON SerDes HAL 扩展规范**：
    - 新增伴随桥或直连 2.5G PHY 适配应优先复用标准 Linux `phylib/phylink`（在 `mutex_lock(&phydev->lock)` 保护下访问），或在 `zx279201.c` 的 OUI 分发表中按芯片 ID 隔离扩展；`zx279133-ge.c` 内置模拟影子寄存器须受 `zx279133_is_internal_ge_phy()` OUI 守卫保护，严禁在公共路径无条件裸写单一厂商私有 MMD 寄存器；
