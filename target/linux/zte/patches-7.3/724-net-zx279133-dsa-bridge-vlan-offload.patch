@@ -89,7 +89,7 @@ Fixes: https://github.com/fxfall/ZWRT/issues/113
  
  	NF_FLOW_DISSECTOR(match, FLOW_DISSECTOR_KEY_META, meta);
  	NF_FLOW_DISSECTOR(match, FLOW_DISSECTOR_KEY_CONTROL, control);
-@@ -123,14 +159,16 @@
+@@ -123,15 +159,17 @@
  		nf_flow_rule_lwt_match(match, tun_info);
  	}
  
@@ -102,26 +102,30 @@ Fixes: https://github.com/fxfall/ZWRT/issues/113
  	mask->meta.ingress_ifindex = 0xffffffff;
  
 -	if (tuple->encap_num > 0 && !(tuple->in_vlan_ingress & BIT(0)) &&
+-	    tuple->encap[0].proto == htons(ETH_P_8021Q)) {
 +	keep_in_vlan = tuple->in_vlan_ingress &&
 +		       nf_flow_dsa_keeps_ingress_vlan(net,
 +						      key->meta.ingress_ifindex);
 +
 +	if (tuple->encap_num > 0 &&
 +	    (keep_in_vlan || !(tuple->in_vlan_ingress & BIT(0))) &&
- 	    tuple->encap[0].proto == htons(ETH_P_8021Q)) {
++	    eth_type_vlan(tuple->encap[0].proto)) {
  		NF_FLOW_DISSECTOR(match, FLOW_DISSECTOR_KEY_VLAN, vlan);
  		match->dissector.used_keys |= BIT_ULL(FLOW_DISSECTOR_KEY_VLAN);
-@@ -140,7 +178,8 @@
+ 		nf_flow_rule_vlan_match(&key->vlan, &mask->vlan,
+@@ -140,8 +178,9 @@
  		vlan_encap = true;
  	}
  
 -	if (tuple->encap_num > 1 && !(tuple->in_vlan_ingress & BIT(1)) &&
+-	    tuple->encap[1].proto == htons(ETH_P_8021Q)) {
 +	if (tuple->encap_num > 1 &&
 +	    (keep_in_vlan || !(tuple->in_vlan_ingress & BIT(1))) &&
- 	    tuple->encap[1].proto == htons(ETH_P_8021Q)) {
++	    eth_type_vlan(tuple->encap[1].proto)) {
  		if (vlan_encap) {
  			NF_FLOW_DISSECTOR(match, FLOW_DISSECTOR_KEY_CVLAN,
-@@ -734,6 +773,7 @@
+ 					  cvlan);
+@@ -748,6 +787,7 @@
  {
  	const struct flow_offload_tuple *other_tuple;
  	const struct flow_offload_tuple *tuple;
@@ -129,7 +133,7 @@ Fixes: https://github.com/fxfall/ZWRT/issues/113
  	int i;
  
  	if (flow_offload_decap_tunnel(flow, dir, flow_rule) < 0 ||
-@@ -745,11 +785,14 @@
+@@ -759,43 +799,51 @@
  		return -1;
  
  	tuple = &flow->tuplehash[dir].tuple;
@@ -144,8 +148,14 @@ Fixes: https://github.com/fxfall/ZWRT/issues/113
 +		if (!keep_in_vlan && (tuple->in_vlan_ingress & BIT(i)))
  			continue;
  
- 		if (tuple->encap[i].proto == htons(ETH_P_8021Q)) {
-@@ -761,11 +804,14 @@
+-		if (tuple->encap[i].proto == htons(ETH_P_8021Q)) {
++		if (eth_type_vlan(tuple->encap[i].proto)) {
+ 			entry = flow_action_entry_next(flow_rule);
+ 			if (!entry)
+-				return -1;
++				return -E2BIG;
+ 			entry->id = FLOW_ACTION_VLAN_POP;
+ 		}
  	}
  
  	other_tuple = &flow->tuplehash[!dir].tuple;
@@ -155,13 +165,40 @@ Fixes: https://github.com/fxfall/ZWRT/issues/113
  
  	for (i = 0; i < other_tuple->encap_num; i++) {
  		struct flow_action_entry *entry;
- 
+-
 -		if (other_tuple->in_vlan_ingress & BIT(i))
++		__be16 enc_proto = other_tuple->encap[i].proto;
++
 +		if (!keep_out_vlan && (other_tuple->in_vlan_ingress & BIT(i)))
  			continue;
++
++		if (enc_proto != htons(ETH_P_PPP_SES) &&
++		    !eth_type_vlan(enc_proto))
++			return -EOPNOTSUPP;
  
  		entry = flow_action_entry_next(flow_rule);
-@@ -876,7 +922,7 @@
+ 		if (!entry)
+-			return -1;
+-
+-		switch (other_tuple->encap[i].proto) {
+-		case htons(ETH_P_PPP_SES):
++			return -E2BIG;
++
++		if (enc_proto == htons(ETH_P_PPP_SES)) {
+ 			entry->id = FLOW_ACTION_PPPOE_PUSH;
+ 			entry->pppoe.sid = other_tuple->encap[i].id;
+-			break;
+-		case htons(ETH_P_8021Q):
++		} else {
+ 			entry->id = FLOW_ACTION_VLAN_PUSH;
+ 			entry->vlan.vid = other_tuple->encap[i].id;
+-			entry->vlan.proto = other_tuple->encap[i].proto;
+-			break;
++			entry->vlan.proto = enc_proto;
+ 		}
+ 	}
+ 
+@@ -910,7 +958,7 @@
  	if (other_tuple->xmit_type == FLOW_OFFLOAD_XMIT_NEIGH)
  		other_dst = other_tuple->dst_cache;
  

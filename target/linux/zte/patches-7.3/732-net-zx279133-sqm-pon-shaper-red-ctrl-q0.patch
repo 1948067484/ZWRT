@@ -126,15 +126,10 @@
  
 --- a/drivers/net/ethernet/zte/zx279133-native.c
 +++ b/drivers/net/ethernet/zte/zx279133-native.c
-@@ -132,6 +132,77 @@
- 		if (restore || memcmp(before, after, sizeof(before)))
- 			ret = -EUCLEAN;
- 	}
-+out:
-+	mutex_unlock(&eth->np_ind_lock);
-+	return ret;
-+}
-+
+@@ -137,6 +137,77 @@
+ 	return ret;
+ }
+ 
 +static int zx279133_red_word_io(struct zx279133_eth *eth, u8 ram, u16 queue,
 +				u32 *word, bool write)
 +{
@@ -201,9 +196,69 @@
 +		goto out;
 +	if (cur_in != in_word)
 +		ret = zx279133_red_word_io(eth, 2, queue, &in_word, true);
- out:
- 	mutex_unlock(&eth->np_ind_lock);
- 	return ret;
++out:
++	mutex_unlock(&eth->np_ind_lock);
++	return ret;
++}
++
+ int zx279133_native_red_usage_full_get(struct zx279133_eth *eth, u16 queue,
+ 				       struct zte_nppt_red_usage_full *usage)
+ {
+@@ -533,6 +604,22 @@
+ 	u32 reg, bit;
+ 
+ 	if (queue == ZTE_NPPT_SHAPER_PORT) {
++		if (eth->zx201_tagging &&
++		    port == 4U + eth->primary_xmac_index) {
++			u32 comp_fill = zx279133_ssch_companion_fill(eth);
++
++			if (comp_fill < 0x1fffffffU) {
++				struct zte_nppt_ssch_shaper comp = {
++					.fill = comp_fill,
++					.cap = 2560U,
++					.enabled = true,
++				};
++
++				(void)zx279133_native_ssch_exact_set(
++					eth, port, ZTE_NPPT_SHAPER_PORT, &comp);
++				return;
++			}
++		}
+ 		reg = ZX279133_SSCH_CFG;
+ 		bit = BIT(port + 2);
+ 	} else {
+@@ -978,6 +1065,7 @@
+ 			if (ret)
+ 				return ret;
+ 		}
++		mutex_lock(&eth->np_ind_lock);
+ 		cfg = readl(eth->base + ZX279133_USCH_CFG);
+ 		cfg &= ~(ZX279133_USCH_PON_SHARP_EN |
+ 			 ZX279133_USCH_QUESCH_SHARP_EN);
+@@ -987,6 +1075,7 @@
+ 		else
+ 			cfg &= ~ZX279133_USCH_TCONT_SHARP_EN;
+ 		writel(cfg, eth->base + ZX279133_USCH_CFG);
++		mutex_unlock(&eth->np_ind_lock);
+ 		return 0;
+ 	}
+ 
+@@ -1025,6 +1114,7 @@
+ 			}
+ 		}
+ 	}
++	mutex_lock(&eth->np_ind_lock);
+ 	cfg = readl(eth->base + ZX279133_USCH_CFG);
+ 	cfg &= ~(ZX279133_USCH_PON_SHARP_EN | ZX279133_USCH_QUESCH_SHARP_EN);
+ 	cfg |= ZX279133_USCH_FLAT_CFG_MASK;
+@@ -1033,6 +1123,7 @@
+ 	else
+ 		cfg &= ~ZX279133_USCH_PQ_SHARP_EN;
+ 	writel(cfg, eth->base + ZX279133_USCH_CFG);
++	mutex_unlock(&eth->np_ind_lock);
+ 	return 0;
+ }
+ 
 --- a/drivers/net/ethernet/zte/zx279133-qos.c
 +++ b/drivers/net/ethernet/zte/zx279133-qos.c
 @@ -8,6 +8,7 @@
@@ -214,7 +269,37 @@
  #include <linux/capability.h>
  #include <linux/math64.h>
  #include <linux/module.h>
-@@ -261,7 +262,8 @@
+@@ -179,7 +180,9 @@
+ 		return 0;
+ 	if (eth->has_pon_port && dev == eth->pon_ndev)
+ 		return ZX279133_QOS_PORT_PON;
+-	if (dev == eth->ndev) {
++	if (dev == eth->ndev ||
++	    (eth->zx201_tagging &&
++	     dev == rcu_access_pointer(eth->companion_lan_ndev))) {
+ 		u8 ssch = 4 + eth->primary_xmac_index;
+ 
+ 		return ssch < ZX279133_QOS_SSCH_PORTS ? ssch : -EOPNOTSUPP;
+@@ -201,8 +204,16 @@
+ 
+ 	if (slot == ZX279133_QOS_PORT_PON)
+ 		return eth->has_pon_port ? eth->pon_ndev : NULL;
+-	if (slot == 4U + eth->primary_xmac_index && eth->ndev)
+-		return eth->ndev;
++	if (slot == 4U + eth->primary_xmac_index) {
++		struct net_device *c_lan =
++			eth->zx201_tagging ?
++			rcu_access_pointer(eth->companion_lan_ndev) : NULL;
++
++		if (c_lan)
++			return c_lan;
++		if (eth->ndev)
++			return eth->ndev;
++	}
+ 	if (slot == 4U && eth->lan_ndev)
+ 		return eth->lan_ndev;
+ 	for (i = 0; i < ARRAY_SIZE(eth->phys_ports); i++) {
+@@ -261,7 +272,8 @@
  				   u8 port, u32 rate_kbps)
  {
  	static const u32 target_ms[8] = { 4, 5, 6, 12, 12, 15, 25, 25 };
@@ -224,7 +309,7 @@
  	unsigned int q;
  
  	if (!eth->red_prepared)
-@@ -278,20 +280,87 @@
+@@ -278,20 +290,87 @@
  		}
  		policy->red_saved = true;
  	}
@@ -313,7 +398,7 @@
  
  		if (port == ZX279133_QOS_PORT_PON) {
  			bool is_epon = zx279133_qos_is_epon(eth);
-@@ -303,16 +372,26 @@
+@@ -303,16 +382,26 @@
  			 *  - EPON/10G-EPON: odd T-CONTs (esp. T-CONT 1 Q0 = OAM Q8)
  			 *  - GPON/XG(S)-PON: T-CONT 0 (OMCI)
  			 */
@@ -344,7 +429,7 @@
  		}
  	}
  }
-@@ -327,14 +406,27 @@
+@@ -327,14 +416,27 @@
  		return;
  	for (q = 0; q < 8; q++) {
  		if (port == ZX279133_QOS_PORT_PON) {
@@ -377,7 +462,7 @@
  		}
  	}
  	policy->red_tcont0 = false;
-@@ -430,10 +522,18 @@
+@@ -430,10 +532,18 @@
  			clock = clk_get_rate(eth->clocks[i].clk);
  	if (!clock || clock > U32_MAX)
  		return -ERANGE;

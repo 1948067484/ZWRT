@@ -3,7 +3,7 @@ Subject: [PATCH] net: zte: add ZX279133 NPPT IDM DMA, XMAC/SMAC, TM and DT multi
 ---
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279133-idm.c
-@@ -0,0 +1,1737 @@
+@@ -0,0 +1,1742 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +
 +#include <linux/dma-mapping.h>
@@ -363,10 +363,15 @@ Subject: [PATCH] net: zte: add ZX279133 NPPT IDM DMA, XMAC/SMAC, TM and DT multi
 +		return 0;
 +	}
 +
-+	skb_put(skb, VLAN_HLEN);
-+	memmove(skb->data + 2 * ETH_ALEN + VLAN_HLEN,
-+		skb->data + 2 * ETH_ALEN,
-+		skb->len - 2 * ETH_ALEN - VLAN_HLEN);
++	if (likely(skb_headroom(skb) >= VLAN_HLEN && !skb_header_cloned(skb))) {
++		__skb_push(skb, VLAN_HLEN);
++		memmove(skb->data, skb->data + VLAN_HLEN, 2 * ETH_ALEN);
++	} else {
++		skb_put(skb, VLAN_HLEN);
++		memmove(skb->data + 2 * ETH_ALEN + VLAN_HLEN,
++			skb->data + 2 * ETH_ALEN,
++			skb->len - 2 * ETH_ALEN - VLAN_HLEN);
++	}
 +	put_unaligned_be16(protocol, skb->data + 2 * ETH_ALEN);
 +	put_unaligned_be16(l3_prefix,
 +			   skb->data + 2 * ETH_ALEN + sizeof(protocol));

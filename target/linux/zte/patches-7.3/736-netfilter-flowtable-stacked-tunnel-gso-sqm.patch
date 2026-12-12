@@ -68,7 +68,35 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  #define NF_FLOW_TABLE_STAT_INC(net, count) __this_cpu_inc((net)->ft.stat->count)
 --- a/net/netfilter/nf_flow_table_path.c
 +++ b/net/netfilter/nf_flow_table_path.c
-@@ -330,6 +330,7 @@
+@@ -306,16 +306,26 @@
+ 		if (!tun_dst)
+ 			return -ENOENT;
+ 
++		struct flowi tun_fl = {};
++
+ 		if (tun_path.tun.l3_proto == NFPROTO_IPV6) {
+ 			tun_ethertype = htons(ETH_P_IPV6);
+ 			tun_daddr = &tun_path.tun.dst_v6;
++			tun_fl.u.ip6.saddr = tun_path.tun.src_v6;
++			tun_fl.u.ip6.daddr = tun_path.tun.dst_v6;
++			tun_fl.u.ip6.flowi6_proto = tun_path.tun.inner_proto;
++			tun_fl.u.ip6.flowi6_mark = pkt->skb->mark;
+ 		} else {
+ 			tun_ethertype = htons(ETH_P_IP);
+ 			tun_daddr = &tun_path.tun.dst_v4;
++			tun_fl.u.ip4.saddr = tun_path.tun.src_v4.s_addr;
++			tun_fl.u.ip4.daddr = tun_path.tun.dst_v4.s_addr;
++			tun_fl.u.ip4.flowi4_proto = tun_path.tun.inner_proto;
++			tun_fl.u.ip4.flowi4_mark = pkt->skb->mark;
+ 		}
+ 
+ 		if (nft_dev_fill_forward_path(tun_dst, tun_daddr, tun_ethertype,
+-					      NULL, ha, &stack) < 0 ||
++					      &tun_fl, ha, &stack) < 0 ||
+ 		    nft_dev_path_info(&stack, &info, ha, ft) < 0) {
+ 			dst_release(tun_dst);
+ 			return -ENOENT;
+@@ -330,6 +340,7 @@
  
  		info.tun_dst = tun_dst;
  		info.num_tuns = 1;

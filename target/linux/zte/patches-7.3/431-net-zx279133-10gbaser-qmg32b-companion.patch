@@ -41,7 +41,15 @@ Boards without these DT properties see zero behavioral or ERAM/PPU change.
  	u8 primary_xmac_index;
  	u8 primary_hw_port;
  	struct zx279133_phys_port phys_ports[ZX279133_MAX_PHYS_PORTS];
-@@ -1631,6 +1640,8 @@
+@@ -1623,6 +1632,7 @@
+ 				    unsigned int smac_idx);
+ void zx279133_xmac_stats_work(struct work_struct *work);
+ 
++u32 zx279133_ssch_companion_fill(struct zx279133_eth *eth);
+ int zx279133_hardware_prepare(struct zx279133_eth *eth);
+ int zx279133_vlan_config_sync(struct zx279133_eth *eth,
+ 			      const unsigned long *vids);
+@@ -1631,6 +1641,8 @@
  			    u16 vid, bool add);
  void zx279133_hardware_unprepare(struct zx279133_eth *eth);
  void zx279133_shutdown(struct zx279133_eth *eth);
@@ -317,7 +325,7 @@ Boards without these DT properties see zero behavioral or ERAM/PPU change.
  static_assert(ARRAY_SIZE(zx279133_ssch_offsets) ==
  	      ARRAY_SIZE(((struct zx279133_eth *)0)->ssch_saved));
  
-+static u32 zx279133_ssch_companion_fill(struct zx279133_eth *eth)
++u32 zx279133_ssch_companion_fill(struct zx279133_eth *eth)
 +{
 +	u64 clock = 0;
 +	unsigned int i;

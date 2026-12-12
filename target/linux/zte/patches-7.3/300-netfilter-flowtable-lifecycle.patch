@@ -285,7 +285,13 @@ Subject: [PATCH] netfilter: flowtable: track hardware lifecycle and fallback
  		if (route->tuple[!dir].in.num_tuns) {
  			flow_tuple->dst_cache = dst;
  			flow_tuple->dst_cookie =
-@@ -268,6 +273,7 @@
+@@ -263,11 +268,12 @@
+ 	struct flow_offload *flow = container_of(rcu_head, struct flow_offload, rcu_head);
+ 
+ 	nf_ct_put(flow->ct);
+-	kfree(flow);
++	kmem_cache_free(flow_offload_cachep, flow);
+ }
  
  void flow_offload_free(struct flow_offload *flow)
  {
@@ -966,7 +972,7 @@ Subject: [PATCH] netfilter: flowtable: track hardware lifecycle and fallback
  }
  
  static int nf_flow_offload_tuple(struct nf_flowtable *flowtable,
-@@ -904,134 +1055,262 @@
+@@ -904,134 +1055,282 @@
  				 enum flow_offload_tuple_dir dir,
  				 int priority, int cmd,
  				 struct flow_stats *stats,
@@ -1147,18 +1153,6 @@ Subject: [PATCH] netfilter: flowtable: track hardware lifecycle and fallback
 -
 -out:
 -	nf_flow_offload_destroy(flow_rule);
--}
--
--static void flow_offload_work_del(struct flow_offload_work *offload)
--{
--	clear_bit(IPS_HW_OFFLOAD_BIT, &offload->flow->ct->status);
--	flow_offload_tuple_del(offload, FLOW_OFFLOAD_DIR_ORIGINAL);
--	if (test_bit(NF_FLOW_HW_BIDIRECTIONAL, &offload->flow->flags))
--		flow_offload_tuple_del(offload, FLOW_OFFLOAD_DIR_REPLY);
--	set_bit(NF_FLOW_HW_DEAD, &offload->flow->flags);
--}
--
--static void flow_offload_tuple_stats(struct flow_offload_work *offload,
 +	/* Existing software flows may retry HW admission; never oversubscribe.
 +	 * New over-limit candidates are already dropped synchronously by ADD.
 +	 */
@@ -1195,13 +1189,7 @@ Subject: [PATCH] netfilter: flowtable: track hardware lifecycle and fallback
 +}
 +
 +static int flow_offload_tuple_stats(struct flow_offload_work *offload,
- 				     enum flow_offload_tuple_dir dir,
--				     struct flow_stats *stats)
--{
--	nf_flow_offload_tuple(offload->flowtable, offload->flow, NULL, dir,
--			      offload->flowtable->priority,
--			      FLOW_CLS_STATS, stats,
--			      &offload->flowtable->flow_block.cb_list);
++				     enum flow_offload_tuple_dir dir,
 +				     struct flow_stats *stats,
 +				     struct nf_flow_hw_result *result)
 +{
@@ -1209,21 +1197,17 @@ Subject: [PATCH] netfilter: flowtable: track hardware lifecycle and fallback
 +				    offload->flowtable->priority,
 +				    FLOW_CLS_STATS, stats,
 +				    &offload->flowtable->flow_block.cb_list, result);
- }
- 
- static void flow_offload_work_stats(struct flow_offload_work *offload)
- {
- 	struct flow_stats stats[FLOW_OFFLOAD_DIR_MAX] = {};
++}
++
++static void flow_offload_work_stats(struct flow_offload_work *offload)
++{
++	struct flow_stats stats[FLOW_OFFLOAD_DIR_MAX] = {};
 +	struct flow_offload *flow = offload->flow;
 +	struct nf_flow_hw_result result;
 +	int dir;
 +	int ret;
- 	u64 lastused;
- 
--	flow_offload_tuple_stats(offload, FLOW_OFFLOAD_DIR_ORIGINAL, &stats[0]);
--	if (test_bit(NF_FLOW_HW_BIDIRECTIONAL, &offload->flow->flags))
--		flow_offload_tuple_stats(offload, FLOW_OFFLOAD_DIR_REPLY,
--					 &stats[1]);
++	u64 lastused;
++
 +	for (dir = 0; dir < FLOW_OFFLOAD_DIR_MAX; dir++) {
 +		/* A software-only direction is not a missing hardware counter. */
 +		if (!(READ_ONCE(flow->hw_mask) & BIT(dir)))
@@ -1249,11 +1233,68 @@ Subject: [PATCH] netfilter: flowtable: track hardware lifecycle and fallback
 +			nf_flow_hw_record(flow, dir, &result, false);
 +	}
 +	nf_flow_hw_sync(flow);
++
++	{
++		unsigned long best_lastused = 0;
++		bool have_lastused = false;
++
++		for (dir = 0; dir < FLOW_OFFLOAD_DIR_MAX; dir++) {
++			if (!stats[dir].lastused)
++				continue;
++			if (!have_lastused ||
++			    time_after(stats[dir].lastused, best_lastused)) {
++				best_lastused = stats[dir].lastused;
++				have_lastused = true;
++			}
++		}
++		if (have_lastused) {
++			u32 cand = (u32)best_lastused +
++				   flow_offload_get_timeout(offload->flow);
++			u32 cur = READ_ONCE(offload->flow->timeout);
++
++			if ((s32)(cand - cur) > 0)
++				WRITE_ONCE(offload->flow->timeout, cand);
++		}
++		(void)lastused;
++	}
++
++	for (dir = 0; dir < FLOW_OFFLOAD_DIR_MAX; dir++)
++		flow_offload_stats_account(offload, dir, &stats[dir]);
+ }
  
- 	lastused = max_t(u64, stats[0].lastused, stats[1].lastused);
- 	offload->flow->timeout = max_t(u64, offload->flow->timeout,
- 				       lastused + flow_offload_get_timeout(offload->flow));
- 
+ static void flow_offload_work_del(struct flow_offload_work *offload)
+ {
+-	clear_bit(IPS_HW_OFFLOAD_BIT, &offload->flow->ct->status);
+-	flow_offload_tuple_del(offload, FLOW_OFFLOAD_DIR_ORIGINAL);
+-	if (test_bit(NF_FLOW_HW_BIDIRECTIONAL, &offload->flow->flags))
+-		flow_offload_tuple_del(offload, FLOW_OFFLOAD_DIR_REPLY);
+-	set_bit(NF_FLOW_HW_DEAD, &offload->flow->flags);
+-}
+-
+-static void flow_offload_tuple_stats(struct flow_offload_work *offload,
+-				     enum flow_offload_tuple_dir dir,
+-				     struct flow_stats *stats)
+-{
+-	nf_flow_offload_tuple(offload->flowtable, offload->flow, NULL, dir,
+-			      offload->flowtable->priority,
+-			      FLOW_CLS_STATS, stats,
+-			      &offload->flowtable->flow_block.cb_list);
+-}
+-
+-static void flow_offload_work_stats(struct flow_offload_work *offload)
+-{
+-	struct flow_stats stats[FLOW_OFFLOAD_DIR_MAX] = {};
+-	u64 lastused;
+-
+-	flow_offload_tuple_stats(offload, FLOW_OFFLOAD_DIR_ORIGINAL, &stats[0]);
+-	if (test_bit(NF_FLOW_HW_BIDIRECTIONAL, &offload->flow->flags))
+-		flow_offload_tuple_stats(offload, FLOW_OFFLOAD_DIR_REPLY,
+-					 &stats[1]);
+-
+-	lastused = max_t(u64, stats[0].lastused, stats[1].lastused);
+-	offload->flow->timeout = max_t(u64, offload->flow->timeout,
+-				       lastused + flow_offload_get_timeout(offload->flow));
+-
 -	if (offload->flowtable->flags & NF_FLOWTABLE_COUNTER) {
 -		if (stats[0].pkts)
 -			nf_ct_acct_add(offload->flow->ct,
@@ -1264,12 +1305,6 @@ Subject: [PATCH] netfilter: flowtable: track hardware lifecycle and fallback
 -				       FLOW_OFFLOAD_DIR_REPLY,
 -				       stats[1].pkts, stats[1].bytes);
 -	}
-+	for (dir = 0; dir < FLOW_OFFLOAD_DIR_MAX; dir++)
-+		flow_offload_stats_account(offload, dir, &stats[dir]);
-+}
-+
-+static void flow_offload_work_del(struct flow_offload_work *offload)
-+{
 +	struct flow_offload *flow = offload->flow;
 +	struct nf_flow_hw_result result;
 +	struct flow_stats stats;
@@ -1306,7 +1341,7 @@ Subject: [PATCH] netfilter: flowtable: track hardware lifecycle and fallback
  }
  
  static void flow_offload_work_handler(struct work_struct *work)
-@@ -1116,6 +1395,14 @@
+@@ -1116,6 +1415,14 @@
  {
  	struct flow_offload_work *offload;
  
@@ -1321,7 +1356,7 @@ Subject: [PATCH] netfilter: flowtable: track hardware lifecycle and fallback
  	offload = nf_flow_offload_work_alloc(flowtable, flow, FLOW_CLS_REPLACE);
  	if (!offload)
  		return;
-@@ -1150,18 +1437,98 @@
+@@ -1150,18 +1457,98 @@
  			   struct flow_offload *flow)
  {
  	struct flow_offload_work *offload;
@@ -1423,7 +1458,7 @@ Subject: [PATCH] netfilter: flowtable: track hardware lifecycle and fallback
  
  void nf_flow_table_offload_flush_cleanup(struct nf_flowtable *flowtable)
  {
-@@ -1170,6 +1537,70 @@
+@@ -1170,6 +1557,70 @@
  		nf_flow_table_gc_run(flowtable);
  	}
  }
@@ -1494,7 +1529,7 @@ Subject: [PATCH] netfilter: flowtable: track hardware lifecycle and fallback
  
  void nf_flow_table_offload_flush(struct nf_flowtable *flowtable)
  {
-@@ -1279,6 +1710,14 @@
+@@ -1279,6 +1730,14 @@
  	if (!nf_flowtable_hw_offload(flowtable))
  		return nf_flow_offload_xdp_setup(flowtable, dev, cmd);
  
@@ -1509,7 +1544,7 @@ Subject: [PATCH] netfilter: flowtable: track hardware lifecycle and fallback
  	if (dev->netdev_ops->ndo_setup_tc)
  		err = nf_flow_table_offload_cmd(&bo, flowtable, dev, cmd,
  						&extack);
-@@ -1305,7 +1744,7 @@
+@@ -1305,7 +1764,7 @@
  		goto err_del_wq;
  
  	nf_flow_offload_stats_wq  = alloc_workqueue("nf_ft_offload_stats",

@@ -1537,7 +1537,45 @@ Signed-off-by: Antigravity <noreply@zte-zx279133.local>
  #include <linux/tc_act/tc_csum.h>
  #include <net/flow_offload.h>
  #include <net/ip_tunnels.h>
-@@ -643,6 +644,28 @@
+@@ -506,10 +507,17 @@
+ 				  enum flow_offload_tuple_dir dir,
+ 				  struct nf_flow_rule *flow_rule)
+ {
+-	struct flow_action_entry *entry = flow_action_entry_next(flow_rule);
++	u8 proto = flow->tuplehash[FLOW_OFFLOAD_DIR_ORIGINAL].tuple.l4proto;
++	struct flow_action_entry *entry;
+ 	u32 mask, port;
+ 	u32 offset;
+ 
++	if (proto != IPPROTO_TCP && proto != IPPROTO_UDP)
++		return (flow->tuplehash[FLOW_OFFLOAD_DIR_ORIGINAL].tuple.src_port !=
++			flow->tuplehash[FLOW_OFFLOAD_DIR_REPLY].tuple.dst_port) ?
++		       -EOPNOTSUPP : 0;
++
++	entry = flow_action_entry_next(flow_rule);
+ 	if (!entry)
+ 		return -E2BIG;
+ 
+@@ -540,10 +548,17 @@
+ 				  enum flow_offload_tuple_dir dir,
+ 				  struct nf_flow_rule *flow_rule)
+ {
+-	struct flow_action_entry *entry = flow_action_entry_next(flow_rule);
++	u8 proto = flow->tuplehash[FLOW_OFFLOAD_DIR_ORIGINAL].tuple.l4proto;
++	struct flow_action_entry *entry;
+ 	u32 mask, port;
+ 	u32 offset;
+ 
++	if (proto != IPPROTO_TCP && proto != IPPROTO_UDP)
++		return (flow->tuplehash[FLOW_OFFLOAD_DIR_ORIGINAL].tuple.dst_port !=
++			flow->tuplehash[FLOW_OFFLOAD_DIR_REPLY].tuple.src_port) ?
++		       -EOPNOTSUPP : 0;
++
++	entry = flow_action_entry_next(flow_rule);
+ 	if (!entry)
+ 		return -E2BIG;
+ 
+@@ -643,6 +658,28 @@
  	struct dst_entry *dst;
  
  	this_tuple = &flow->tuplehash[dir].tuple;
@@ -1566,7 +1604,7 @@ Signed-off-by: Antigravity <noreply@zte-zx279133.local>
  	if (this_tuple->xmit_type == FLOW_OFFLOAD_XMIT_DIRECT)
  		return 0;
  
-@@ -667,9 +690,22 @@
+@@ -667,9 +704,22 @@
  				     enum flow_offload_tuple_dir dir,
  				     struct nf_flow_rule *flow_rule)
  {
@@ -1590,7 +1628,89 @@ Signed-off-by: Antigravity <noreply@zte-zx279133.local>
  
  	other_tuple = &flow->tuplehash[!dir].tuple;
  	if (other_tuple->xmit_type == FLOW_OFFLOAD_XMIT_DIRECT)
-@@ -979,6 +1015,7 @@
+@@ -759,23 +809,34 @@
+ 			    enum flow_offload_tuple_dir dir,
+ 			    struct nf_flow_rule *flow_rule)
+ {
+-	if (nf_flow_rule_route_common(net, flow, dir, flow_rule) < 0)
+-		return -1;
++	int err;
++
++	err = nf_flow_rule_route_common(net, flow, dir, flow_rule);
++	if (err < 0)
++		return err;
+ 
+ 	if (test_bit(NF_FLOW_SNAT, &flow->flags)) {
+-		if (flow_offload_ipv4_snat(net, flow, dir, flow_rule) < 0 ||
+-		    flow_offload_port_snat(net, flow, dir, flow_rule) < 0)
+-			return -1;
++		err = flow_offload_ipv4_snat(net, flow, dir, flow_rule);
++		if (err < 0)
++			return err;
++		err = flow_offload_port_snat(net, flow, dir, flow_rule);
++		if (err < 0)
++			return err;
+ 	}
+ 	if (test_bit(NF_FLOW_DNAT, &flow->flags)) {
+-		if (flow_offload_ipv4_dnat(net, flow, dir, flow_rule) < 0 ||
+-		    flow_offload_port_dnat(net, flow, dir, flow_rule) < 0)
+-			return -1;
++		err = flow_offload_ipv4_dnat(net, flow, dir, flow_rule);
++		if (err < 0)
++			return err;
++		err = flow_offload_port_dnat(net, flow, dir, flow_rule);
++		if (err < 0)
++			return err;
+ 	}
+ 	if (test_bit(NF_FLOW_SNAT, &flow->flags) ||
+-	    test_bit(NF_FLOW_DNAT, &flow->flags))
+-		if (flow_offload_ipv4_checksum(net, flow, flow_rule) < 0)
+-			return -1;
++	    test_bit(NF_FLOW_DNAT, &flow->flags)) {
++		err = flow_offload_ipv4_checksum(net, flow, flow_rule);
++		if (err < 0)
++			return err;
++	}
+ 
+ 	if (flow_offload_redirect(net, flow, dir, flow_rule) < 0)
+ 		return -1;
+@@ -788,18 +849,27 @@
+ 			    enum flow_offload_tuple_dir dir,
+ 			    struct nf_flow_rule *flow_rule)
+ {
+-	if (nf_flow_rule_route_common(net, flow, dir, flow_rule) < 0)
+-		return -1;
++	int err;
++
++	err = nf_flow_rule_route_common(net, flow, dir, flow_rule);
++	if (err < 0)
++		return err;
+ 
+ 	if (test_bit(NF_FLOW_SNAT, &flow->flags)) {
+-		if (flow_offload_ipv6_snat(net, flow, dir, flow_rule) < 0 ||
+-		    flow_offload_port_snat(net, flow, dir, flow_rule) < 0)
+-			return -1;
++		err = flow_offload_ipv6_snat(net, flow, dir, flow_rule);
++		if (err < 0)
++			return err;
++		err = flow_offload_port_snat(net, flow, dir, flow_rule);
++		if (err < 0)
++			return err;
+ 	}
+ 	if (test_bit(NF_FLOW_DNAT, &flow->flags)) {
+-		if (flow_offload_ipv6_dnat(net, flow, dir, flow_rule) < 0 ||
+-		    flow_offload_port_dnat(net, flow, dir, flow_rule) < 0)
+-			return -1;
++		err = flow_offload_ipv6_dnat(net, flow, dir, flow_rule);
++		if (err < 0)
++			return err;
++		err = flow_offload_port_dnat(net, flow, dir, flow_rule);
++		if (err < 0)
++			return err;
+ 	}
+ 
+ 	if (flow_offload_redirect(net, flow, dir, flow_rule) < 0)
+@@ -979,6 +1049,7 @@
  	cls_flow->common.extack = extack;
  	cls_flow->command = cmd;
  	cls_flow->cookie = (unsigned long)tuple;
@@ -1598,7 +1718,7 @@ Signed-off-by: Antigravity <noreply@zte-zx279133.local>
  }
  
  static bool nf_flow_hw_dir_due(const struct nf_flow_hw_dir *hw)
-@@ -1543,10 +1580,30 @@
+@@ -1592,10 +1663,30 @@
  	return offload;
  }
  
@@ -1631,7 +1751,7 @@ Signed-off-by: Antigravity <noreply@zte-zx279133.local>
  		return true;
  
  	return false;
-@@ -1654,6 +1711,24 @@
+@@ -1703,6 +1794,24 @@
  	flow_offload_queue_work(offload);
  }
  
@@ -1656,7 +1776,7 @@ Signed-off-by: Antigravity <noreply@zte-zx279133.local>
  #ifdef CONFIG_NF_FLOW_TABLE_CLIENT_STATS
  bool nf_flow_offload_stats_aggregate(struct nf_flowtable *table)
  {
-@@ -1679,17 +1754,6 @@
+@@ -1728,17 +1837,6 @@
  	}
  	up_read(&table->flow_block_lock);
  	return found && supported;
