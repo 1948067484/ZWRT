@@ -255,7 +255,7 @@
  		reg = ZX279133_SSCH_CFG;
  		bit = BIT(port + 2);
  	} else {
-@@ -978,6 +1082,7 @@
+@@ -979,6 +1083,7 @@
  			if (ret)
  				return ret;
  		}
@@ -263,7 +263,7 @@
  		cfg = readl(eth->base + ZX279133_USCH_CFG);
  		cfg &= ~(ZX279133_USCH_PON_SHARP_EN |
  			 ZX279133_USCH_QUESCH_SHARP_EN);
-@@ -987,6 +1092,7 @@
+@@ -988,6 +1093,7 @@
  		else
  			cfg &= ~ZX279133_USCH_TCONT_SHARP_EN;
  		writel(cfg, eth->base + ZX279133_USCH_CFG);
@@ -271,7 +271,7 @@
  		return 0;
  	}
  
-@@ -1025,6 +1131,7 @@
+@@ -1026,6 +1132,7 @@
  			}
  		}
  	}
@@ -279,7 +279,7 @@
  	cfg = readl(eth->base + ZX279133_USCH_CFG);
  	cfg &= ~(ZX279133_USCH_PON_SHARP_EN | ZX279133_USCH_QUESCH_SHARP_EN);
  	cfg |= ZX279133_USCH_FLAT_CFG_MASK;
-@@ -1033,6 +1140,7 @@
+@@ -1034,6 +1141,7 @@
  	else
  		cfg &= ~ZX279133_USCH_PQ_SHARP_EN;
  	writel(cfg, eth->base + ZX279133_USCH_CFG);
