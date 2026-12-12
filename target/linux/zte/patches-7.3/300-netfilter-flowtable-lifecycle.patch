@@ -1235,14 +1235,14 @@ Subject: [PATCH] netfilter: flowtable: track hardware lifecycle and fallback
 +	nf_flow_hw_sync(flow);
 +
 +	{
-+		unsigned long best_lastused = 0;
++		u64 best_lastused = 0;
 +		bool have_lastused = false;
 +
 +		for (dir = 0; dir < FLOW_OFFLOAD_DIR_MAX; dir++) {
 +			if (!stats[dir].lastused)
 +				continue;
 +			if (!have_lastused ||
-+			    time_after(stats[dir].lastused, best_lastused)) {
++			    time_after64(stats[dir].lastused, best_lastused)) {
 +				best_lastused = stats[dir].lastused;
 +				have_lastused = true;
 +			}

@@ -225,7 +225,7 @@ Fixes: https://github.com/fxfall/ZWRT/issues/113
  #include <net/flow_offload.h>
  #include <net/ip_tunnels.h>
  #include <net/ipv6.h>
-@@ -1068,6 +1070,41 @@
+@@ -1074,6 +1076,41 @@
  	return 0;
  }
  
@@ -267,7 +267,7 @@ Fixes: https://github.com/fxfall/ZWRT/issues/113
  static int
  zx279133_flow_parse(struct zx279133_flow_offload *offload,
  		    struct net_device *bind_dev, struct flow_cls_offload *f,
-@@ -1096,6 +1133,10 @@
+@@ -1102,6 +1139,10 @@
  	bool vlan_inner_ipv4 = false;
  	bool vlan_inner_ipv6 = false;
  	bool nat66_rewrite = false;
@@ -278,7 +278,7 @@ Fixes: https://github.com/fxfall/ZWRT/issues/113
  	u16 igemport;
  	int i, ret;
  	const u64 supported_keys = BIT_ULL(FLOW_DISSECTOR_KEY_CONTROL) |
-@@ -1180,12 +1221,23 @@
+@@ -1186,12 +1227,23 @@
  						  data->vlan.tagged ?
  						  data->vlan.vid : 0,
  						  &igemport);
@@ -302,7 +302,7 @@ Fixes: https://github.com/fxfall/ZWRT/issues/113
  	}
  	if (*ingress == ZX279133_FLOW_PORT_NONE) {
  		NL_SET_ERR_MSG_MOD(f->common.extack, "unsupported ingress device");
-@@ -1401,6 +1453,58 @@
+@@ -1407,6 +1459,58 @@
  	    !is_valid_ether_addr(data->eth.h_dest)) {
  		NL_SET_ERR_MSG_MOD(f->common.extack, "missing redirect or Ethernet rewrite");
  		return -EOPNOTSUPP;

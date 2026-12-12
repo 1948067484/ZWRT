@@ -215,7 +215,7 @@ ONU CPU 86-100% idle during the test, dereg=0 eop_err=0, no PPPoE drops.
  			   sl->terminates_l3 ? 1U : 0U,
  			   br_nd ? br_nd->name : "-",
  			   pon_nd ? pon_nd->name : "-",
-@@ -7264,9 +7266,58 @@
+@@ -7266,9 +7268,58 @@
  	return 0;
  }
  
@@ -275,7 +275,7 @@ ONU CPU 86-100% idle during the test, dereg=0 eop_err=0, no PPPoE drops.
  {
  	static const u8 br_da_cbr_off[ZX279133_MAX_L2_PON_BRIDGES] = {
  		69U, 76U, 83U, 62U
-@@ -7307,6 +7358,20 @@
+@@ -7309,6 +7360,20 @@
  		prog[3] = zx279133_ppu_cbr_raw(6901U, 14U, 0U, 6U, 0U, false);
  		prog[4] = zx279133_ppu_cbr_raw(7022U, 14U, 0U, 6U, 6U, true);
  	}
@@ -296,7 +296,7 @@ ONU CPU 86-100% idle during the test, dereg=0 eop_err=0, no PPPoE drops.
  	for (p = 1U; p <= 6U; p++) {
  		for (k = 0; k < ZX279133_MAX_L2_PON_BRIDGES; k++) {
  			const struct zx279133_l2br_slot *s = &eth->l2br_slots[k];
-@@ -7411,7 +7476,29 @@
+@@ -7413,7 +7478,29 @@
  
  		if (!s->active || (s->has_pon && !pon_ok))
  			continue;
@@ -327,7 +327,7 @@ ONU CPU 86-100% idle during the test, dereg=0 eop_err=0, no PPPoE drops.
  			u16 wire_vid = (s->wire_vid ? s->wire_vid : s->vid) &
  				       0x0fffU;
  
-@@ -7491,11 +7578,12 @@
+@@ -7493,11 +7580,12 @@
  {
  	u64 blk[4];
  	u64 d21_prog[ZX279133_PPU_L2BR_D21_WORDS] = {};
@@ -341,7 +341,7 @@ ONU CPU 86-100% idle during the test, dereg=0 eop_err=0, no PPPoE drops.
  	unsigned int i;
  	int ret = 0;
  
-@@ -7504,10 +7592,13 @@
+@@ -7506,10 +7594,13 @@
  	    !READ_ONCE(eth->vid_key_active)) {
  		WRITE_ONCE(eth->ppu_l2br_ext_active, false);
  		WRITE_ONCE(eth->ppu_l2br_d21_active, false);
@@ -355,7 +355,7 @@ ONU CPU 86-100% idle during the test, dereg=0 eop_err=0, no PPPoE drops.
  		return 0;
  	}
  
-@@ -7532,13 +7623,18 @@
+@@ -7534,13 +7625,18 @@
  		prog = kcalloc(total_words, sizeof(*prog), GFP_KERNEL);
  		if (!prog)
  			return -ENOMEM;
@@ -376,7 +376,7 @@ ONU CPU 86-100% idle during the test, dereg=0 eop_err=0, no PPPoE drops.
  			memzero_explicit(prog, total_words * sizeof(*prog));
  			kfree(prog);
  			return 0;
-@@ -7550,10 +7646,13 @@
+@@ -7552,10 +7648,13 @@
  
  	if (arm && READ_ONCE(eth->ppu_l2br_ext_active) &&
  	    READ_ONCE(eth->ppu_l2br_d21_active) == arm_d21 &&
@@ -391,7 +391,7 @@ ONU CPU 86-100% idle during the test, dereg=0 eop_err=0, no PPPoE drops.
  		goto out_gate;
  
  	ret = zx279133_ppu_instruction_read(eth, ZX279133_PPU_PC607_BLK_PC,
-@@ -7579,12 +7678,24 @@
+@@ -7581,12 +7680,24 @@
  	}
  	WRITE_ONCE(eth->ppu_l2br_ext_active, false);
  	WRITE_ONCE(eth->ppu_l2br_d21_active, false);
@@ -416,7 +416,7 @@ ONU CPU 86-100% idle during the test, dereg=0 eop_err=0, no PPPoE drops.
  		if (arm_d21) {
  			for (i = 0; i < ZX279133_PPU_L2BR_D21_WORDS; i += 4) {
  				ret = zx279133_ppu_hash_write(
-@@ -7617,7 +7728,11 @@
+@@ -7619,7 +7730,11 @@
  		if (arm_d21)
  			memcpy(eth->ppu_l2br_d21_prog, d21_prog,
  			       sizeof(eth->ppu_l2br_d21_prog));
@@ -428,7 +428,7 @@ ONU CPU 86-100% idle during the test, dereg=0 eop_err=0, no PPPoE drops.
  		WRITE_ONCE(eth->ppu_l2br_ext_active, true);
  	}
  
-@@ -8087,6 +8202,8 @@
+@@ -8089,6 +8204,8 @@
  	memset(eth->ppu_tun_d04_prog, 0, sizeof(eth->ppu_tun_d04_prog));
  	WRITE_ONCE(eth->ppu_l2br_ext_active, false);
  	memset(eth->ppu_l2br_d13_prog, 0, sizeof(eth->ppu_l2br_d13_prog));
@@ -437,7 +437,7 @@ ONU CPU 86-100% idle during the test, dereg=0 eop_err=0, no PPPoE drops.
  	ret = request_firmware(&fw, "zte/zx279133/mcode_intel.bin", eth->dev);
  	if (ret)
  		return dev_err_probe(eth->dev, ret,
-@@ -8366,6 +8483,8 @@
+@@ -8368,6 +8485,8 @@
  	memset(eth->ppu_tun_d04_prog, 0, sizeof(eth->ppu_tun_d04_prog));
  	WRITE_ONCE(eth->ppu_l2br_ext_active, false);
  	memset(eth->ppu_l2br_d13_prog, 0, sizeof(eth->ppu_l2br_d13_prog));

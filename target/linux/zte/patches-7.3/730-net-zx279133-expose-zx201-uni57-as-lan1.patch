@@ -16,7 +16,7 @@ routing, and indirect flowtable / WAN vport ownership.
  	u8 primary_xmac_index;
  	u8 primary_hw_port;
  	struct zx279133_phys_port phys_ports[ZX279133_MAX_PHYS_PORTS];
-@@ -1666,6 +1667,7 @@
+@@ -1667,6 +1668,7 @@
  void zx279133_shutdown(struct zx279133_eth *eth);
  void zx279133_miniolt_update_carrier(struct zx279133_eth *eth);
  int zx279133_miniolt_register(struct zx279133_eth *eth);
@@ -292,7 +292,7 @@ routing, and indirect flowtable / WAN vport ownership.
  	.ndo_stop		= zx279133_stop,
 --- a/drivers/net/ethernet/zte/zx279133-main.c
 +++ b/drivers/net/ethernet/zte/zx279133-main.c
-@@ -2117,10 +2117,25 @@
+@@ -2137,10 +2137,25 @@
  		return dev_err_probe(dev, ret,
  				     "failed to populate LAN child devices\n");
  
@@ -320,7 +320,7 @@ routing, and indirect flowtable / WAN vport ownership.
  	if (ret)
 --- a/drivers/net/ethernet/zte/zx279133-idm.c
 +++ b/drivers/net/ethernet/zte/zx279133-idm.c
-@@ -1613,6 +1613,7 @@
+@@ -1618,6 +1618,7 @@
  			}
  
  			bool zx201_sw_stripped = false;
@@ -328,7 +328,7 @@ routing, and indirect flowtable / WAN vport ownership.
  
  			if (source_port >= 49U && source_port <= 54U) {
  				dev_kfree_skb_any(skb);
-@@ -1675,7 +1676,43 @@
+@@ -1680,7 +1681,43 @@
  					rcu_read_unlock();
  					goto release_desc;
  				}
@@ -373,7 +373,7 @@ routing, and indirect flowtable / WAN vport ownership.
  					rx_ndev = eth->ndev;
  					if (zx201_rx && skb->len >= VLAN_ETH_HLEN &&
  					    get_unaligned_be16(skb->data + 2 * ETH_ALEN) ==
-@@ -1711,6 +1748,8 @@
+@@ -1716,6 +1753,8 @@
  				if (!rx_ndev || !netif_running(rx_ndev)) {
  					if (rx_ndev)
  						zx279133_stats_rx_dropped(eth, rx_ndev);
@@ -382,7 +382,7 @@ routing, and indirect flowtable / WAN vport ownership.
  					dev_kfree_skb_any(skb);
  					goto release_desc;
  				}
-@@ -1766,8 +1805,12 @@
+@@ -1771,8 +1810,12 @@
  							       skb);
  			skb->protocol = eth_type_trans(skb, rx_ndev);
  			napi_gro_receive(napi, skb);
