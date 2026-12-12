@@ -302,7 +302,7 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +#endif /* _UAPI_LINUX_ZTE_PON_H */
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279133-pon.c
-@@ -0,0 +1,9042 @@
+@@ -0,0 +1,9047 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE ZX279133 Native Optical PON Driver (npu-pon.ko, ABI v2.0)
@@ -8863,21 +8863,21 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +	char buf[256], *cur, *line;
 +	int mode, ret = 0;
 +
-+	if (!count || count >= sizeof(buf))
++	if (!count)
++		return 0;
++	if (count >= sizeof(buf))
 +		return -EINVAL;
 +	if (copy_from_user(buf, ubuf, count))
 +		return -EFAULT;
 +	if (memchr(buf, '\0', count))
 +		return -EINVAL;
 +	buf[count] = '\0';
++	if (!*skip_spaces(buf)) {
++		memzero_explicit(buf, sizeof(buf));
++		return (ssize_t)count;
++	}
 +
 +	memset(&cfg, 0, sizeof(cfg));
-+	if (!strcmp(buf, "stop") || !strcmp(buf, "stop\n")) {
-+		cfg.flags = ZTE_PON_CFG_F_STOP_LASER;
-+		ret = zx279133_pon_ioctl_set_config(pon, &cfg);
-+		memzero_explicit(buf, sizeof(buf));
-+		return ret < 0 ? ret : (ssize_t)count;
-+	}
 +
 +	mutex_lock(&pon->eth->datapath_lock);
 +	cfg.pon_mode = pon->pon_mode;
@@ -8943,6 +8943,8 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +				break;
 +			}
 +			cfg.flags |= ZTE_PON_CFG_F_SET_CRED;
++		} else if (!strcmp(line, "stop") && !*arg) {
++			cfg.flags |= ZTE_PON_CFG_F_STOP_LASER;
 +		} else if (!strcmp(line, "register") && !*arg) {
 +			cfg.flags |= ZTE_PON_CFG_F_REREGISTER;
 +		} else if (!strcmp(line, "reinit") && !*arg) {
@@ -8961,7 +8963,10 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +		}
 +	}
 +
-+	if (!ret)
++	if (!ret && (cfg.flags & ZTE_PON_CFG_F_STOP_LASER) &&
++	    cfg.flags != ZTE_PON_CFG_F_STOP_LASER)
++		ret = -EINVAL;
++	if (!ret && cfg.flags)
 +		ret = zx279133_pon_ioctl_set_config(pon, &cfg);
 +
 +	memzero_explicit(&cfg, sizeof(cfg));

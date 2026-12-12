@@ -3244,7 +3244,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  						   ndev, 6);
  }
  
-@@ -8903,6 +8095,8 @@
+@@ -8908,6 +8100,8 @@
  	WRITE_ONCE(zx279133_tx_pon_control, ZX279133_PON_TX_IDLE);
  	WRITE_ONCE(zx279133_pon_tx_ctrl_hook, zx279133_pon_select_tx_ctrl);
  	WRITE_ONCE(zx279133_pon_flow_gem_hook, zx279133_pon_lookup_flow_gem);
@@ -3253,7 +3253,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	WRITE_ONCE(zx279133_pon_l2br_info_hook, zx279133_pon_resolve_l2br_info);
  	WRITE_ONCE(zx279133_pon_rx_fixup_hook, NULL);
  	WRITE_ONCE(zx279133_pon_rx_omci_hook, zx279133_pon_rx_omci_cb);
-@@ -8917,6 +8111,7 @@
+@@ -8922,6 +8116,7 @@
  		WRITE_ONCE(zx279133_pon_rx_omci_hook, NULL);
  		WRITE_ONCE(zx279133_pon_rx_fixup_hook, NULL);
  		WRITE_ONCE(zx279133_pon_l2br_info_hook, NULL);
@@ -3261,7 +3261,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  		WRITE_ONCE(zx279133_pon_flow_gem_hook, NULL);
  		WRITE_ONCE(zx279133_pon_tx_ctrl_hook, NULL);
  		WRITE_ONCE(zx279133_omcc_gem_id, 0x3ff);
-@@ -8966,6 +8161,7 @@
+@@ -8971,6 +8166,7 @@
  		WRITE_ONCE(zx279133_pon_rx_omci_hook, NULL);
  		WRITE_ONCE(zx279133_pon_rx_fixup_hook, NULL);
  		WRITE_ONCE(zx279133_pon_l2br_info_hook, NULL);
@@ -3269,7 +3269,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  		WRITE_ONCE(zx279133_pon_flow_gem_hook, NULL);
  		WRITE_ONCE(zx279133_pon_tx_ctrl_hook, NULL);
  		synchronize_net();
-@@ -9026,6 +8222,7 @@
+@@ -9031,6 +8227,7 @@
  	WRITE_ONCE(zx279133_pon_rx_omci_hook, NULL);
  	WRITE_ONCE(zx279133_pon_rx_fixup_hook, NULL);
  	WRITE_ONCE(zx279133_pon_l2br_info_hook, NULL);
@@ -3765,7 +3765,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  #endif
 --- a/drivers/net/ethernet/zte/zx279133-host.c
 +++ b/drivers/net/ethernet/zte/zx279133-host.c
-@@ -189,7 +189,7 @@
+@@ -198,7 +198,7 @@
  	/*
  	 * Inline SDT9 row -> PPU response 0x24 (6-bit downward shift in w[0]):
  	 *  - bits 33:28 (w[1][1:0]:w[0][31:28]) -> 0x24[27:22]: port (0 = PON)
@@ -3774,7 +3774,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	 *  - bits 15:4  (w[0][15:4])            -> 0x24[9:0]+ : MAC rate-limit
  	 *  - w[1][22:5]                         -> 18-bit SE HW 1-bit age_idx
  	 *    (OEM np.ko:__se_hash_table_set_by_sdt_info @ 0x835e8..0x8392c)
-@@ -1300,7 +1300,7 @@
+@@ -1317,7 +1317,7 @@
  			learning_ok = info->added_by_user ||
  				      br_port_flag_is_set(dev, BR_LEARNING);
  			/*
@@ -3783,7 +3783,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  			 * hardware, so software br_fdb receives zero unicast
  			 * refreshes and fires ageing DEL after 300s. Preserve
  			 * active NPU bridge FDB entries across SW ageing while
-@@ -1680,7 +1680,7 @@
+@@ -1701,7 +1701,7 @@
  	/* The existing inline SDT9 row maps OEM response port bit 54 to
  	 * row bit 28 (the same 26-bit shift for adjacent action fields).
  	 * OEM mac_table_add: source enable=31, destination=30, index=32..41.
@@ -3792,7 +3792,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	 */
  	zx279133_host_entry_build_full(words, host->mac, host->port,
  				       host->l2_br_mask, slot, upload,
-@@ -1707,3 +1707,37 @@
+@@ -1728,3 +1728,37 @@
  		eth_zero_addr(manager->policy_watch[slot]);
  	spin_unlock_bh(&manager->event_lock);
  }
@@ -4504,7 +4504,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
   */
  
  #include <linux/bitfield.h>
-@@ -1752,7 +1752,7 @@
+@@ -1806,7 +1806,7 @@
  	sta->logical_ssid = logical_ssid;
  	sta->peer = *peer;
  
@@ -4513,7 +4513,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	put_unaligned_le32(((u32)peer->vdev_id << 14) | peer->peer_id, v2_key);
  	put_unaligned_le16(group * 8, v2_rsp + 4);
  	v2_rsp[6] = logical_ssid;
-@@ -1765,7 +1765,7 @@
+@@ -1819,7 +1819,7 @@
  		return ret;
  
  	/*
@@ -4522,7 +4522,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	 *  - r44 (mac_rsp[12..15] LE): wcid/peer_id[18:8] | vport[7:2]
  	 *  - r45 (mac_rsp[8..11]  LE): tid_addr[31:16] | peer_id[15:0]
  	 */
-@@ -2330,8 +2330,8 @@
+@@ -2387,8 +2387,8 @@
  
  /*
   * Unified zte_woe_ops backend callbacks bridging QCN9224 into Slot B's

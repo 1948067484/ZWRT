@@ -108,10 +108,20 @@ Subject: [PATCH] netfilter: flowtable: track hardware lifecycle and fallback
  			u8		h_source[ETH_ALEN];
  			u8		h_dest[ETH_ALEN];
  		} out;
-@@ -196,6 +215,28 @@
+@@ -186,6 +205,7 @@
+ 	NF_FLOW_PENDING,
+ 	NF_FLOW_HW,
+ 	NF_FLOW_HW_DYING,
++	NF_FLOW_WANT_DEL,
+ 	NF_FLOW_HW_DEAD,
+ 	NF_FLOW_HW_BIDIRECTIONAL,
+ 	NF_FLOW_HW_ESTABLISHED,
+@@ -194,6 +214,28 @@
+ enum flow_offload_type {
+ 	NF_FLOW_OFFLOAD_UNSPEC	= 0,
  	NF_FLOW_OFFLOAD_ROUTE,
- };
- 
++};
++
 +#define NF_FLOW_HW_REASON_LEN 64
 +
 +enum nf_flow_hw_state {
@@ -132,12 +142,10 @@ Subject: [PATCH] netfilter: flowtable: track hardware lifecycle and fallback
 +	u8 state;
 +	u8 failures;
 +	char reason[NF_FLOW_HW_REASON_LEN];
-+};
-+
+ };
+ 
  struct flow_offload {
- 	struct flow_offload_tuple_rhash		tuplehash[FLOW_OFFLOAD_DIR_MAX];
- 	struct nf_conn				*ct;
-@@ -203,7 +244,25 @@
+@@ -203,7 +245,25 @@
  	u16					type;
  	u32					timeout;
  	struct rcu_head				rcu_head;
@@ -164,7 +172,7 @@ Subject: [PATCH] netfilter: flowtable: track hardware lifecycle and fallback
  
  #define NF_FLOW_TIMEOUT (30 * HZ)
  #define nf_flowtable_time_stamp	(u32)jiffies
-@@ -318,6 +377,13 @@
+@@ -318,6 +378,13 @@
  	return dst_check(tuple->dst_cache, tuple->dst_cookie);
  }
  
@@ -178,7 +186,7 @@ Subject: [PATCH] netfilter: flowtable: track hardware lifecycle and fallback
  struct flow_offload_tuple_rhash *flow_offload_lookup(struct nf_flowtable *flow_table,
  						     struct flow_offload_tuple *tuple);
  void nf_flow_table_gc_run(struct nf_flowtable *flow_table);
-@@ -422,7 +488,49 @@
+@@ -422,7 +489,49 @@
  #define NF_FLOW_TABLE_STAT_DEC_ATOMIC(net, count)	\
  	this_cpu_dec((net)->ft.stat->count)
  
@@ -680,27 +688,35 @@ Subject: [PATCH] netfilter: flowtable: track hardware lifecycle and fallback
  }
 --- a/net/netfilter/nf_flow_table_offload.c
 +++ b/net/netfilter/nf_flow_table_offload.c
-@@ -1,5 +1,6 @@
+@@ -1,5 +1,7 @@
  // SPDX-License-Identifier: GPL-2.0
  #include <linux/kernel.h>
++#include <linux/jhash.h>
 +#include <linux/seq_file.h>
  #include <linux/init.h>
  #include <linux/module.h>
  #include <linux/netfilter.h>
-@@ -16,6 +17,12 @@
+@@ -16,9 +18,16 @@
  #include <net/netfilter/nf_conntrack_tuple.h>
  
  #define NF_FLOW_RULE_ACTION_MAX	24
+-
+-static struct workqueue_struct *nf_flow_offload_add_wq;
+-static struct workqueue_struct *nf_flow_offload_del_wq;
 +#define NF_FLOW_HW_RETRY_MAX_SHIFT 5
 +
 +struct nf_flow_hw_result {
 +	int error;
 +	char reason[NF_FLOW_HW_REASON_LEN];
 +};
++
++#define NF_FLOW_OFFLOAD_SHARDS	4
++
++static struct workqueue_struct *nf_flow_offload_shard_wq[NF_FLOW_OFFLOAD_SHARDS];
+ static struct workqueue_struct *nf_flow_offload_stats_wq;
  
- static struct workqueue_struct *nf_flow_offload_add_wq;
- static struct workqueue_struct *nf_flow_offload_del_wq;
-@@ -123,6 +130,7 @@
+ struct flow_offload_work {
+@@ -123,6 +132,7 @@
  	if (tuple->encap_num > 0 && !(tuple->in_vlan_ingress & BIT(0)) &&
  	    tuple->encap[0].proto == htons(ETH_P_8021Q)) {
  		NF_FLOW_DISSECTOR(match, FLOW_DISSECTOR_KEY_VLAN, vlan);
@@ -708,7 +724,7 @@ Subject: [PATCH] netfilter: flowtable: track hardware lifecycle and fallback
  		nf_flow_rule_vlan_match(&key->vlan, &mask->vlan,
  					tuple->encap[0].id,
  					tuple->encap[0].proto);
-@@ -134,12 +142,14 @@
+@@ -134,12 +144,14 @@
  		if (vlan_encap) {
  			NF_FLOW_DISSECTOR(match, FLOW_DISSECTOR_KEY_CVLAN,
  					  cvlan);
@@ -723,7 +739,7 @@ Subject: [PATCH] netfilter: flowtable: track hardware lifecycle and fallback
  			nf_flow_rule_vlan_match(&key->vlan, &mask->vlan,
  						tuple->encap[1].id,
  						tuple->encap[1].proto);
-@@ -794,25 +804,74 @@
+@@ -794,25 +806,74 @@
  }
  EXPORT_SYMBOL_GPL(nf_flow_rule_route_ipv6);
  
@@ -807,7 +823,7 @@ Subject: [PATCH] netfilter: flowtable: track hardware lifecycle and fallback
  
  	flow_rule->rule->match.dissector = &flow_rule->match.dissector;
  	flow_rule->rule->match.mask = &flow_rule->match.mask;
-@@ -824,21 +883,30 @@
+@@ -824,21 +885,30 @@
  		other_dst = other_tuple->dst_cache;
  
  	err = nf_flow_rule_match(&flow_rule->match, tuple, other_dst);
@@ -844,7 +860,7 @@ Subject: [PATCH] netfilter: flowtable: track hardware lifecycle and fallback
  }
  
  static void __nf_flow_offload_destroy(struct nf_flow_rule *flow_rule)
-@@ -853,37 +921,61 @@
+@@ -853,37 +923,61 @@
  
  		dev_put(entry->dev);
  	}
@@ -937,7 +953,7 @@ Subject: [PATCH] netfilter: flowtable: track hardware lifecycle and fallback
  
  static void nf_flow_offload_init(struct flow_cls_offload *cls_flow,
  				 __be16 proto, int priority,
-@@ -896,6 +988,109 @@
+@@ -896,6 +990,109 @@
  	cls_flow->common.extack = extack;
  	cls_flow->command = cmd;
  	cls_flow->cookie = (unsigned long)tuple;
@@ -1047,7 +1063,7 @@ Subject: [PATCH] netfilter: flowtable: track hardware lifecycle and fallback
  }
  
  static int nf_flow_offload_tuple(struct nf_flowtable *flowtable,
-@@ -904,134 +1099,282 @@
+@@ -904,134 +1101,282 @@
  				 enum flow_offload_tuple_dir dir,
  				 int priority, int cmd,
  				 struct flow_stats *stats,
@@ -1416,7 +1432,47 @@ Subject: [PATCH] netfilter: flowtable: track hardware lifecycle and fallback
  }
  
  static void flow_offload_work_handler(struct work_struct *work)
-@@ -1116,6 +1459,14 @@
+@@ -1063,16 +1408,37 @@
+ 	kfree(offload);
+ }
+ 
++static unsigned int nf_flow_offload_shard(const struct flow_offload *flow)
++{
++	const struct flow_offload_tuple *t =
++		&flow->tuplehash[FLOW_OFFLOAD_DIR_ORIGINAL].tuple;
++	u32 v = ((u32)t->l3proto << 16) ^ t->l4proto ^
++		((__force u16)t->src_port ^ (__force u16)t->dst_port);
++
++	if (t->l3proto == NFPROTO_IPV4) {
++		v ^= (__force u32)(t->src_v4.s_addr ^ t->dst_v4.s_addr);
++	} else if (t->l3proto == NFPROTO_IPV6) {
++		v ^= (__force u32)(t->src_v6.s6_addr32[0] ^ t->dst_v6.s6_addr32[0] ^
++				   t->src_v6.s6_addr32[1] ^ t->dst_v6.s6_addr32[1] ^
++				   t->src_v6.s6_addr32[2] ^ t->dst_v6.s6_addr32[2] ^
++				   t->src_v6.s6_addr32[3] ^ t->dst_v6.s6_addr32[3]);
++	}
++	return jhash_1word(v, 0x46545751U) & (NF_FLOW_OFFLOAD_SHARDS - 1);
++}
++
+ static void flow_offload_queue_work(struct flow_offload_work *offload)
+ {
+ 	struct net *net = read_pnet(&offload->flowtable->net);
++	unsigned int shard;
+ 
+ 	if (offload->cmd == FLOW_CLS_REPLACE) {
++		shard = nf_flow_offload_shard(offload->flow);
+ 		NF_FLOW_TABLE_STAT_INC_ATOMIC(net, count_wq_add);
+-		queue_work(nf_flow_offload_add_wq, &offload->work);
++		queue_work(nf_flow_offload_shard_wq[shard], &offload->work);
+ 	} else if (offload->cmd == FLOW_CLS_DESTROY) {
++		shard = nf_flow_offload_shard(offload->flow);
+ 		NF_FLOW_TABLE_STAT_INC_ATOMIC(net, count_wq_del);
+-		queue_work(nf_flow_offload_del_wq, &offload->work);
++		queue_work(nf_flow_offload_shard_wq[shard], &offload->work);
+ 	} else {
+ 		NF_FLOW_TABLE_STAT_INC_ATOMIC(net, count_wq_stats);
+ 		queue_work(nf_flow_offload_stats_wq, &offload->work);
+@@ -1116,6 +1482,14 @@
  {
  	struct flow_offload_work *offload;
  
@@ -1431,7 +1487,26 @@ Subject: [PATCH] netfilter: flowtable: track hardware lifecycle and fallback
  	offload = nf_flow_offload_work_alloc(flowtable, flow, FLOW_CLS_REPLACE);
  	if (!offload)
  		return;
-@@ -1150,18 +1501,98 @@
+@@ -1138,10 +1512,18 @@
+ {
+ 	struct flow_offload_work *offload;
+ 
++	if (test_bit(NF_FLOW_HW_DYING, &flow->flags) ||
++	    test_bit(NF_FLOW_HW_DEAD, &flow->flags))
++		return;
++
++	set_bit(NF_FLOW_WANT_DEL, &flow->flags);
++	smp_mb__after_atomic();
++
+ 	offload = nf_flow_offload_work_alloc(flowtable, flow, FLOW_CLS_DESTROY);
+ 	if (!offload)
+ 		return;
+ 
++	clear_bit(NF_FLOW_WANT_DEL, &flow->flags);
+ 	set_bit(NF_FLOW_HW_DYING, &flow->flags);
+ 	flow_offload_queue_work(offload);
+ }
+@@ -1150,32 +1532,182 @@
  			   struct flow_offload *flow)
  {
  	struct flow_offload_work *offload;
@@ -1444,6 +1519,7 @@ Subject: [PATCH] netfilter: flowtable: track hardware lifecycle and fallback
 -	if ((delta >= (9 * flow_offload_get_timeout(flow)) / 10))
 +	if (nf_flowtable_closing(flowtable) ||
 +	    test_bit(NF_FLOW_TEARDOWN, &flow->flags) ||
++	    test_bit(NF_FLOW_WANT_DEL, &flow->flags) ||
 +	    test_bit(NF_FLOW_HW_DYING, &flow->flags) ||
 +	    test_bit(NF_FLOW_HW_DEAD, &flow->flags) ||
 +	    !nf_flow_offload_has_hw(flow))
@@ -1486,7 +1562,7 @@ Subject: [PATCH] netfilter: flowtable: track hardware lifecycle and fallback
 +#endif
  	flow_offload_queue_work(offload);
  }
-+
+ 
 +#ifdef CONFIG_NF_FLOW_TABLE_CLIENT_STATS
 +bool nf_flow_offload_stats_aggregate(struct nf_flowtable *table)
 +{
@@ -1530,14 +1606,19 @@ Subject: [PATCH] netfilter: flowtable: track hardware lifecycle and fallback
 +	flush_workqueue(nf_flow_offload_stats_wq);
 +}
 +#endif
- 
++
  void nf_flow_table_offload_flush_cleanup(struct nf_flowtable *flowtable)
  {
-@@ -1170,6 +1601,70 @@
+ 	if (nf_flowtable_hw_offload(flowtable)) {
+-		flush_workqueue(nf_flow_offload_del_wq);
++		unsigned int i;
++
++		for (i = 0; i < NF_FLOW_OFFLOAD_SHARDS; i++)
++			flush_workqueue(nf_flow_offload_shard_wq[i]);
  		nf_flow_table_gc_run(flowtable);
  	}
  }
-+
+ 
 +#ifdef CONFIG_NF_FLOW_TABLE_PROCFS
 +static const char *nf_flow_hw_state_name(u8 state)
 +{
@@ -1601,10 +1682,20 @@ Subject: [PATCH] netfilter: flowtable: track hardware lifecycle and fallback
 +	}
 +}
 +#endif
- 
++
  void nf_flow_table_offload_flush(struct nf_flowtable *flowtable)
  {
-@@ -1279,6 +1774,14 @@
+ 	if (nf_flowtable_hw_offload(flowtable)) {
+-		flush_workqueue(nf_flow_offload_add_wq);
+-		flush_workqueue(nf_flow_offload_del_wq);
++		unsigned int i;
++
++		for (i = 0; i < NF_FLOW_OFFLOAD_SHARDS; i++)
++			flush_workqueue(nf_flow_offload_shard_wq[i]);
+ 		flush_workqueue(nf_flow_offload_stats_wq);
+ 	}
+ }
+@@ -1279,6 +1811,14 @@
  	if (!nf_flowtable_hw_offload(flowtable))
  		return nf_flow_offload_xdp_setup(flowtable, dev, cmd);
  
@@ -1619,44 +1710,63 @@ Subject: [PATCH] netfilter: flowtable: track hardware lifecycle and fallback
  	if (dev->netdev_ops->ndo_setup_tc)
  		err = nf_flow_table_offload_cmd(&bo, flowtable, dev, cmd,
  						&extack);
-@@ -1294,10 +1797,14 @@
+@@ -1294,33 +1834,45 @@
  
  int nf_flow_table_offload_init(void)
  {
+-	nf_flow_offload_add_wq  = alloc_workqueue("nf_ft_offload_add",
+-						  WQ_UNBOUND | WQ_SYSFS, 0);
+-	if (!nf_flow_offload_add_wq)
++	unsigned int i;
++
 +	nf_flow_rule_scratch = alloc_percpu(struct nf_flow_rule_scratch);
 +	if (!nf_flow_rule_scratch)
-+		return -ENOMEM;
-+
- 	nf_flow_offload_add_wq  = alloc_workqueue("nf_ft_offload_add",
- 						  WQ_UNBOUND | WQ_SYSFS, 0);
- 	if (!nf_flow_offload_add_wq)
--		return -ENOMEM;
-+		goto err_add_wq;
+ 		return -ENOMEM;
  
- 	nf_flow_offload_del_wq  = alloc_workqueue("nf_ft_offload_del",
- 						  WQ_UNBOUND | WQ_SYSFS, 0);
-@@ -1305,7 +1812,7 @@
- 		goto err_del_wq;
+-	nf_flow_offload_del_wq  = alloc_workqueue("nf_ft_offload_del",
+-						  WQ_UNBOUND | WQ_SYSFS, 0);
+-	if (!nf_flow_offload_del_wq)
+-		goto err_del_wq;
++	for (i = 0; i < NF_FLOW_OFFLOAD_SHARDS; i++) {
++		nf_flow_offload_shard_wq[i] =
++			alloc_ordered_workqueue("nf_ft_hw_%u", WQ_SYSFS, i);
++		if (!nf_flow_offload_shard_wq[i])
++			goto err_shard_wq;
++	}
  
  	nf_flow_offload_stats_wq  = alloc_workqueue("nf_ft_offload_stats",
 -						    WQ_UNBOUND | WQ_SYSFS, 0);
 +						    WQ_UNBOUND | WQ_SYSFS, 1);
  	if (!nf_flow_offload_stats_wq)
- 		goto err_stats_wq;
+-		goto err_stats_wq;
++		goto err_shard_wq;
  
-@@ -1315,6 +1822,9 @@
- 	destroy_workqueue(nf_flow_offload_del_wq);
- err_del_wq:
- 	destroy_workqueue(nf_flow_offload_add_wq);
-+err_add_wq:
+ 	return 0;
+ 
+-err_stats_wq:
+-	destroy_workqueue(nf_flow_offload_del_wq);
+-err_del_wq:
+-	destroy_workqueue(nf_flow_offload_add_wq);
++err_shard_wq:
++	while (i--) {
++		destroy_workqueue(nf_flow_offload_shard_wq[i]);
++		nf_flow_offload_shard_wq[i] = NULL;
++	}
 +	free_percpu(nf_flow_rule_scratch);
 +	nf_flow_rule_scratch = NULL;
  	return -ENOMEM;
  }
  
-@@ -1323,4 +1833,6 @@
- 	destroy_workqueue(nf_flow_offload_add_wq);
- 	destroy_workqueue(nf_flow_offload_del_wq);
+ void nf_flow_table_offload_exit(void)
+ {
+-	destroy_workqueue(nf_flow_offload_add_wq);
+-	destroy_workqueue(nf_flow_offload_del_wq);
++	unsigned int i;
++
++	for (i = 0; i < NF_FLOW_OFFLOAD_SHARDS; i++) {
++		destroy_workqueue(nf_flow_offload_shard_wq[i]);
++		nf_flow_offload_shard_wq[i] = NULL;
++	}
  	destroy_workqueue(nf_flow_offload_stats_wq);
 -}
 +	free_percpu(nf_flow_rule_scratch);

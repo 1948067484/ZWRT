@@ -1820,7 +1820,7 @@ zte_gpon.ko and np.ko:
  
  			seq_printf(m, "flow[%u]=alloc:%u gem:%u uni:%u ani:%u act:%u tcont:%u mc:%u aes:%u ugem_tx[%d]:%u/%u/%u/%u drsmt_rx[%d]:%u/%u\n",
  				   i, pon->flows[i].alloc_id,
-@@ -7950,6 +8678,28 @@
+@@ -7955,6 +8683,28 @@
  	mutex_unlock(&pon->config_lock);
  }
  
@@ -1849,7 +1849,7 @@ zte_gpon.ko and np.ko:
  static int zx279133_pon_probe(struct platform_device *pdev)
  {
  	struct device *dev = &pdev->dev;
-@@ -7994,6 +8744,47 @@
+@@ -7999,6 +8749,47 @@
  	if (IS_ERR(pon->opsd))
  		return dev_err_probe(dev, PTR_ERR(pon->opsd),
  				     "cannot request signal detect GPIO\n");
@@ -1897,7 +1897,7 @@ zte_gpon.ko and np.ko:
  
  	pon->is_zx279132 = of_device_is_compatible(dev->of_node,
  						   "zte,zx279132-pon") ||
-@@ -8247,6 +9038,7 @@
+@@ -8252,6 +9043,7 @@
  		pon->wq = NULL;
  	}
  

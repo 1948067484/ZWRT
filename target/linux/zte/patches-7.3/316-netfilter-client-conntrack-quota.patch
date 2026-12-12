@@ -575,7 +575,7 @@ Subject: [PATCH] netfilter: enforce SR1010 client quotas at conntrack admission
 -}
 --- a/include/net/netfilter/nf_flow_table.h
 +++ b/include/net/netfilter/nf_flow_table.h
-@@ -255,7 +255,6 @@
+@@ -256,7 +256,6 @@
  	struct nf_flow_client *client_ip[FLOW_OFFLOAD_DIR_MAX];
  	u8 client_hw_mask;
  	bool client_active;
@@ -583,7 +583,7 @@ Subject: [PATCH] netfilter: enforce SR1010 client quotas at conntrack admission
  #endif
  };
  
-@@ -489,13 +488,9 @@
+@@ -490,13 +489,9 @@
  	this_cpu_dec((net)->ft.stat->count)
  
  #ifdef CONFIG_NF_FLOW_TABLE_CLIENT_STATS
@@ -598,7 +598,7 @@ Subject: [PATCH] netfilter: enforce SR1010 client quotas at conntrack admission
  void *nf_flow_clients_scope_owner(struct net *net);
  void nf_flow_clients_scope_get(const void *owner);
  void nf_flow_clients_scope_put(const void *owner);
-@@ -516,12 +511,10 @@
+@@ -517,12 +512,10 @@
  void nf_flow_offload_stats_force(struct nf_flowtable *table, struct flow_offload *flow);
  void nf_flow_offload_stats_flush(void);
  #else
@@ -636,7 +636,7 @@ Subject: [PATCH] netfilter: enforce SR1010 client quotas at conntrack admission
  	err = rhashtable_insert_fast(&flow_table->rhashtable,
 --- a/net/netfilter/nf_flow_table_offload.c
 +++ b/net/netfilter/nf_flow_table_offload.c
-@@ -1231,28 +1231,12 @@
+@@ -1233,28 +1233,12 @@
  	struct nf_flow_hw_result result;
  	struct nf_flow_rule *rule;
  	struct flow_stats stats;

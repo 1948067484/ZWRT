@@ -147,7 +147,7 @@ Signed-off-by: Fall Fall <fallfx@outlook.com>
 +#endif /* _LINUX_ZTE_NPPT_WOE_H */
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279133-woe-ser.h
-@@ -0,0 +1,246 @@
+@@ -0,0 +1,272 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef _ZX279133_WOE_SER_H
 +#define _ZX279133_WOE_SER_H
@@ -246,6 +246,78 @@ Signed-off-by: Fall Fall <fallfx@outlook.com>
 +	return -ETIMEDOUT;
 +}
 +
++static inline int woe_ser_tx_drain(const struct woe_ser_io *io)
++{
++	u32 remaining;
++	int ret;
++
++	for (remaining = 0; remaining < 10000; remaining++) {
++		if ((woe_ser_read(io, 0x24088) >> 16) ==
++		    (woe_ser_read(io, 0x24094) & 0xffff))
++			break;
++		io->pause(io->private);
++	}
++	if (remaining == 10000)
++		return -ETIMEDOUT;
++	ret = woe_ser_mask(io, 0x20474c, BIT(0), BIT(0));
++	if (ret)
++		return ret;
++	ret = woe_ser_equal(io, 0x205c80, 0x205d10, U32_MAX);
++	if (ret)
++		return ret;
++	ret = woe_ser_mask(io, 0x20474c, BIT(9), BIT(9));
++	if (ret)
++		return ret;
++	ret = woe_ser_equal(io, 0x205fb8, 0x205fdc, 0xffff);
++	if (ret)
++		return ret;
++	return woe_ser_mask(io, 0x204754, BIT(0) | BIT(6) | BIT(12), 0);
++}
++
++static inline int woe_ser_free_reset(const struct woe_ser_io *io)
++{
++	int ret;
++
++	ret = woe_ser_mask(io, 0x28047c, BIT(0), BIT(0));
++	if (ret)
++		return ret;
++	ret = woe_ser_mask(io, 0x2c0010, BIT(25) | BIT(28), 0);
++	if (ret)
++		return ret;
++	ret = woe_ser_poll(io, 0x2804d8, 0x1ff, 0);
++	if (ret)
++		return ret;
++	ret = woe_ser_mask(io, 0x2c0010, BIT(25) | BIT(28),
++			   BIT(25) | BIT(28));
++	if (ret)
++		return ret;
++	woe_ser_write(io, 0x280464, 0);
++	woe_ser_write(io, 0x2804cc, BIT(16));
++	woe_ser_write(io, 0x2804cc, 0);
++	ret = woe_ser_poll(io, 0x280470, U32_MAX, 0);
++	if (ret)
++		return ret;
++	ret = woe_ser_mask(io, 0x28047c, BIT(0), 0);
++	if (ret)
++		return ret;
++	ret = woe_ser_mask(io, 0x20474c, BIT(0) | BIT(9), 0);
++	if (ret)
++		return ret;
++	woe_ser_write(io, 0x204750, woe_ser_read(io, 0x204750) | BIT(6));
++	woe_ser_write(io, 0x204750, woe_ser_read(io, 0x204750) & ~BIT(6));
++	return 0;
++}
++
++static inline int woe_ser_tx_free_quiesce(const struct woe_ser_io *io)
++{
++	int ret;
++
++	ret = woe_ser_tx_drain(io);
++	if (ret)
++		return ret;
++	return woe_ser_free_reset(io);
++}
++
 +static inline int woe_ser_prepare(const struct woe_ser_io *io,
 +				  struct woe_ser_state *state)
 +{
@@ -258,29 +330,7 @@ Signed-off-by: Fall Fall <fallfx@outlook.com>
 +	if (state->stage != WOE_SER_NEW)
 +		return -EUCLEAN;
 +	state->stage = WOE_SER_TX_DRAIN;
-+	for (remaining = 0; remaining < 10000; remaining++) {
-+		if ((woe_ser_read(io, 0x24088) >> 16) ==
-+		    (woe_ser_read(io, 0x24094) & 0xffff))
-+			break;
-+		io->pause(io->private);
-+	}
-+	if (remaining == 10000) {
-+		ret = -ETIMEDOUT;
-+		goto fault;
-+	}
-+	ret = woe_ser_mask(io, 0x20474c, BIT(0), BIT(0));
-+	if (ret)
-+		goto fault;
-+	ret = woe_ser_equal(io, 0x205c80, 0x205d10, U32_MAX);
-+	if (ret)
-+		goto fault;
-+	ret = woe_ser_mask(io, 0x20474c, BIT(9), BIT(9));
-+	if (ret)
-+		goto fault;
-+	ret = woe_ser_equal(io, 0x205fb8, 0x205fdc, 0xffff);
-+	if (ret)
-+		goto fault;
-+	ret = woe_ser_mask(io, 0x204754, BIT(0) | BIT(6) | BIT(12), 0);
++	ret = woe_ser_tx_drain(io);
 +	if (ret)
 +		goto fault;
 +	state->stage = WOE_SER_RX_DRAIN;
@@ -327,33 +377,9 @@ Signed-off-by: Fall Fall <fallfx@outlook.com>
 +		}
 +	}
 +	state->stage = WOE_SER_FREE_RESET;
-+	ret = woe_ser_mask(io, 0x28047c, BIT(0), BIT(0));
++	ret = woe_ser_free_reset(io);
 +	if (ret)
 +		goto fault;
-+	ret = woe_ser_mask(io, 0x2c0010, BIT(25) | BIT(28), 0);
-+	if (ret)
-+		goto fault;
-+	ret = woe_ser_poll(io, 0x2804d8, 0x1ff, 0);
-+	if (ret)
-+		goto fault;
-+	ret = woe_ser_mask(io, 0x2c0010, BIT(25) | BIT(28),
-+			   BIT(25) | BIT(28));
-+	if (ret)
-+		goto fault;
-+	woe_ser_write(io, 0x280464, 0);
-+	woe_ser_write(io, 0x2804cc, BIT(16));
-+	woe_ser_write(io, 0x2804cc, 0);
-+	ret = woe_ser_poll(io, 0x280470, U32_MAX, 0);
-+	if (ret)
-+		goto fault;
-+	ret = woe_ser_mask(io, 0x28047c, BIT(0), 0);
-+	if (ret)
-+		goto fault;
-+	ret = woe_ser_mask(io, 0x20474c, BIT(0) | BIT(9), 0);
-+	if (ret)
-+		goto fault;
-+	woe_ser_write(io, 0x204750, woe_ser_read(io, 0x204750) | BIT(6));
-+	woe_ser_write(io, 0x204750, woe_ser_read(io, 0x204750) & ~BIT(6));
 +	woe_ser_write(io, 0x204000, 0);
 +	ret = woe_ser_poll(io, 0x204000, 7, 0);
 +	if (ret)
@@ -396,7 +422,7 @@ Signed-off-by: Fall Fall <fallfx@outlook.com>
 +#endif /* _ZX279133_WOE_SER_H */
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279133-qca-woe.c
-@@ -0,0 +1,2761 @@
+@@ -0,0 +1,2818 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE ZX279133 QCN9224 Stock Direct WOE backend (REO8 + TCL3/WBM4).
@@ -1305,6 +1331,38 @@ Signed-off-by: Fall Fall <fallfx@outlook.com>
 +	return ret;
 +}
 +
++static struct woe_ser_io zx279133_woe_ser_io(struct zte_nppt_woe *lease);
++
++static void zx279133_woe_tx_ring_rearm_locked(struct zte_nppt_woe *lease)
++{
++	struct zx279133_eth *eth = lease->provider->eth;
++	__be32 *addresses = lease->free.cpu;
++	unsigned long flags;
++	unsigned int i;
++
++	lockdep_assert_held(&eth->datapath_lock);
++	spin_lock_irqsave(&lease->reclaim_lock, flags);
++	for (i = 0; i < ZTE_NPPT_WOE_ENTRIES; i++) {
++		addresses[i] =
++			cpu_to_be32(lower_32_bits(lease->payload_dma[i]));
++		lease->free_slots[i] = i;
++		lease->payload_in_free[i] = true;
++	}
++	dma_wmb();
++	writel(0, eth->base + WOE_TCL_HEAD);
++	writel(0, eth->base + WOE_TCL_TAIL);
++	writel(ZTE_NPPT_WOE_ENTRIES - 1, eth->base + WOE_FREE_WRITE);
++	readl(eth->base + 0x2044b8);
++	lease->free_write = ZTE_NPPT_WOE_ENTRIES - 1;
++	lease->free_read = 0;
++	WRITE_ONCE(lease->tx_reclaimed, 0);
++	lease->tx_enqueue_base = readl(eth->base + WOE_QMG_ENQUEUE) >> 16;
++	lease->tx_schedule_base = readl(eth->base + WOE_QMG_SCHEDULE);
++	lease->tx_stopping = false;
++	WRITE_ONCE(lease->tx_pool_fault, false);
++	spin_unlock_irqrestore(&lease->reclaim_lock, flags);
++}
++
 +static void zx279133_woe_tx_unprepare(struct zte_nppt_woe *lease)
 +{
 +	struct zx279133_eth *eth = lease->provider->eth;
@@ -1313,8 +1371,9 @@ Signed-off-by: Fall Fall <fallfx@outlook.com>
 +
 +	if (!READ_ONCE(lease->tx_prepared))
 +		return;
++	cancel_work_sync(&lease->tx_fault_work);
 +	mutex_lock(&eth->datapath_lock);
-+	if (!lease->tx_prepared || READ_ONCE(lease->tx_pool_fault))
++	if (!lease->tx_prepared || lease->ser.stage == WOE_SER_QUARANTINED)
 +		goto unlock;
 +	if (readl(eth->base + WOE_CONTROL) & WOE_ENABLE_TX) {
 +		zx279133_woe_tx_reclaim_fault(lease);
@@ -1322,6 +1381,16 @@ Signed-off-by: Fall Fall <fallfx@outlook.com>
 +	}
 +	free_read = readl(eth->base + WOE_FREE_READ);
 +	fifo_count = readl(eth->base + WOE_FREE_FIFO) & WOE_FREE_FIFO_COUNT;
++	if ((free_read || fifo_count || READ_ONCE(lease->tx_pool_fault)) &&
++	    !(readl(eth->base + WOE_CONTROL) & GENMASK(2, 0))) {
++		struct woe_ser_io io = zx279133_woe_ser_io(lease);
++
++		if (!woe_ser_tx_free_quiesce(&io)) {
++			free_read = readl(eth->base + WOE_FREE_READ);
++			fifo_count = readl(eth->base + WOE_FREE_FIFO) &
++				     WOE_FREE_FIFO_COUNT;
++		}
++	}
 +	if (free_read || fifo_count) {
 +		zx279133_woe_tx_reclaim_fault(lease);
 +		dev_err(eth->dev,
@@ -1330,6 +1399,17 @@ Signed-off-by: Fall Fall <fallfx@outlook.com>
 +		goto unlock;
 +	}
 +
++	WRITE_ONCE(lease->tx_pool_fault, false);
++	lease->tx_stopping = false;
++	if (!lease->rx_prepared && lease->provider->global.dirty) {
++		int gret = zx279133_qca_woe_global_update(
++			eth, &lease->provider->global, false);
++
++		if (gret)
++			dev_err(eth->dev,
++				"QCA WOE global restoration failed: %d\n",
++				gret);
++	}
 +	WRITE_ONCE(lease->tx_prepared, false);
 +	for (i = 0; i < ARRAY_SIZE(woe_tx_registers); i++)
 +		writel(lease->tx_saved[i], eth->base + woe_tx_registers[i]);
@@ -2597,13 +2677,14 @@ Signed-off-by: Fall Fall <fallfx@outlook.com>
 +	unsigned int budget = WOE_RLS0_RING_ENTRIES;
 +	int ret;
 +
++	cancel_work_sync(&lease->tx_fault_work);
 +	mutex_lock(&eth->datapath_lock);
 +	if (lease->ser.stage == WOE_SER_QUIESCED) {
 +		ret = 0;
 +		goto unlock;
 +	}
 +	if (!collect || !lease->rx_prepared || !lease->rx_stock ||
-+	    lease->rx_stop_fault || READ_ONCE(lease->tx_pool_fault)) {
++	    lease->rx_stop_fault || lease->ser.stage == WOE_SER_QUARANTINED) {
 +		ret = -EUCLEAN;
 +		goto fault;
 +	}
@@ -2671,6 +2752,8 @@ Signed-off-by: Fall Fall <fallfx@outlook.com>
 +	if (ret)
 +		goto fault;
 +
++	if (lease->tx_prepared)
++		zx279133_woe_tx_ring_rearm_locked(lease);
 +	lease->rx_stock_returned += lease->ser.reclaimed;
 +	(void)zx279133_np_qca_woe_mode_sync_locked(eth, false);
 +	dev_info(eth->dev,

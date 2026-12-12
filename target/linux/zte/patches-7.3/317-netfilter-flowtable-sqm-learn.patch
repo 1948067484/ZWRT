@@ -30,7 +30,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
  struct file;
  struct seq_file;
  struct nf_flowtable;
-@@ -255,6 +257,29 @@
+@@ -256,6 +258,29 @@
  	struct nf_flow_client *client_ip[FLOW_OFFLOAD_DIR_MAX];
  	u8 client_hw_mask;
  	bool client_active;
@@ -60,7 +60,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
  #endif
  };
  
-@@ -386,6 +411,7 @@
+@@ -387,6 +412,7 @@
  struct flow_offload_tuple_rhash *flow_offload_lookup(struct nf_flowtable *flow_table,
  						     struct flow_offload_tuple *tuple);
  void nf_flow_table_gc_run(struct nf_flowtable *flow_table);
@@ -68,7 +68,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
  void nf_flow_table_gc_cleanup(struct nf_flowtable *flowtable,
  			      struct net_device *dev);
  void nf_flow_table_cleanup(struct net_device *dev);
-@@ -520,6 +546,345 @@
+@@ -521,6 +547,345 @@
  static inline void nf_flow_clients_free_net(struct net *n) {}
  #endif
  
@@ -594,7 +594,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
  		nf_flow_encap_rx_acct(flow, dir, 1, skb->len);
 --- a/net/netfilter/nf_flow_table_offload.c
 +++ b/net/netfilter/nf_flow_table_offload.c
-@@ -15,8 +15,10 @@
+@@ -16,8 +16,10 @@
  #include <net/netfilter/nf_conntrack_acct.h>
  #include <net/netfilter/nf_conntrack_core.h>
  #include <net/netfilter/nf_conntrack_tuple.h>
@@ -607,7 +607,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
  #define NF_FLOW_HW_RETRY_MAX_SHIFT 5
  
  struct nf_flow_hw_result {
-@@ -747,6 +749,9 @@
+@@ -749,6 +751,9 @@
  		}
  	}
  
@@ -617,7 +617,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
  	return 0;
  }
  
-@@ -937,46 +942,70 @@
+@@ -939,46 +944,70 @@
  	module_put(THIS_MODULE);
  }
  
@@ -714,7 +714,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
  	}
  unlock:
  	rcu_read_unlock();
-@@ -1005,17 +1034,35 @@
+@@ -1007,17 +1036,35 @@
  		nf_flow_timeout_delta(READ_ONCE(hw->retry_at)) <= 0);
  }
  
@@ -758,7 +758,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
  	return needed;
  }
  
-@@ -1126,26 +1173,38 @@
+@@ -1128,26 +1175,38 @@
  #ifdef CONFIG_NF_FLOW_TABLE_CLIENT_STATS
  	/* Endpoint records live until netns teardown; drivers only compare tokens.
  	 * Do not group different flowtables, endpoint directions or PPP devices.
@@ -815,7 +815,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
  		}
  	}
  #endif
-@@ -1212,6 +1271,49 @@
+@@ -1214,6 +1273,49 @@
  			      &offload->flowtable->flow_block.cb_list, result);
  }
  
@@ -865,7 +865,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
  static void flow_offload_stats_account(struct flow_offload_work *offload,
  				       int dir, const struct flow_stats *stats)
  {
-@@ -1220,8 +1322,10 @@
+@@ -1222,8 +1324,10 @@
  	if (offload->flowtable->flags & NF_FLOWTABLE_COUNTER)
  		nf_ct_acct_add(offload->flow->ct, dir, stats->pkts, stats->bytes);
  	nf_flow_clients_account(offload->flow, dir, stats->bytes, true);
@@ -876,7 +876,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
  }
  
  static void flow_offload_work_add(struct flow_offload_work *offload)
-@@ -1231,18 +1335,71 @@
+@@ -1233,18 +1337,72 @@
  	struct nf_flow_hw_result result;
  	struct nf_flow_rule *rule;
  	struct flow_stats stats;
@@ -891,6 +891,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	if (nf_flowtable_closing(offload->flowtable) ||
 +	    test_bit(NF_FLOW_TEARDOWN, &flow->flags) ||
  	    test_bit(NF_FLOW_CLOSING, &flow->flags) ||
++	    test_bit(NF_FLOW_WANT_DEL, &flow->flags) ||
  	    test_bit(NF_FLOW_HW_DYING, &flow->flags))
  		return;
 +
@@ -950,7 +951,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
  		memset(&result, 0, sizeof(result));
  		rule = nf_flow_offload_rule_alloc(net, offload, dir, &result);
  		if (!IS_ERR(rule)) {
-@@ -1252,7 +1409,42 @@
+@@ -1254,7 +1412,42 @@
  			__nf_flow_offload_destroy(rule);
  		}
  		nf_flow_hw_record(flow, dir, &result, true);
@@ -994,7 +995,12 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
  	nf_flow_hw_sync(flow);
  }
  
-@@ -1370,10 +1562,13 @@
+@@ -1369,13 +1562,18 @@
+ 	set_bit(NF_FLOW_HW_DEAD, &flow->flags);
+ }
+ 
++static void flow_offload_queue_work(struct flow_offload_work *offload);
++
  static void flow_offload_work_handler(struct work_struct *work)
  {
  	struct flow_offload_work *offload;
@@ -1009,22 +1015,46 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
  	switch (offload->cmd) {
  		case FLOW_CLS_REPLACE:
  			flow_offload_work_add(offload);
-@@ -1390,8 +1585,14 @@
+@@ -1392,8 +1590,36 @@
  		default:
  			WARN_ON_ONCE(1);
  	}
+-	smp_mb__before_atomic();
+-	clear_bit(NF_FLOW_PENDING, &offload->flow->flags);
 +	kick_gc = (offload->cmd == FLOW_CLS_DESTROY) ||
 +		  test_bit(NF_FLOW_TEARDOWN, &offload->flow->flags);
- 	smp_mb__before_atomic();
- 	clear_bit(NF_FLOW_PENDING, &offload->flow->flags);
-+	smp_mb__after_atomic();
++	for (;;) {
++		if (offload->cmd != FLOW_CLS_DESTROY &&
++		    !test_bit(NF_FLOW_HW_DEAD, &offload->flow->flags) &&
++		    test_and_clear_bit(NF_FLOW_WANT_DEL,
++				       &offload->flow->flags)) {
++			set_bit(NF_FLOW_HW_DYING, &offload->flow->flags);
++			if (offload->cmd == FLOW_CLS_STATS) {
++				offload->cmd = FLOW_CLS_DESTROY;
++				INIT_WORK(&offload->work,
++					  flow_offload_work_handler);
++				flow_offload_queue_work(offload);
++				return;
++			}
++			flow_offload_work_del(offload);
++			kick_gc = true;
++		}
++		smp_mb__before_atomic();
++		clear_bit(NF_FLOW_PENDING, &offload->flow->flags);
++		smp_mb__after_atomic();
++		if (offload->cmd == FLOW_CLS_DESTROY ||
++		    test_bit(NF_FLOW_HW_DEAD, &offload->flow->flags) ||
++		    !test_bit(NF_FLOW_WANT_DEL, &offload->flow->flags) ||
++		    test_and_set_bit(NF_FLOW_PENDING, &offload->flow->flags))
++			break;
++	}
 +	if (kick_gc && !nf_flowtable_closing(flowtable))
 +		mod_delayed_work(system_power_efficient_wq,
 +				 &flowtable->gc_work, 0);
  
  	kfree(offload);
  }
-@@ -1449,12 +1650,13 @@
+@@ -1472,12 +1698,14 @@
  {
  	struct flow_offload_work *offload;
  
@@ -1032,6 +1062,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
 +	if (nf_flowtable_closing(flowtable) ||
 +	    test_bit(NF_FLOW_TEARDOWN, &flow->flags) ||
  	    test_bit(NF_FLOW_CLOSING, &flow->flags) ||
++	    test_bit(NF_FLOW_WANT_DEL, &flow->flags) ||
  	    test_bit(NF_FLOW_HW_DYING, &flow->flags) ||
  	    test_bit(NF_FLOW_HW_DEAD, &flow->flags) ||
  	    test_bit(NF_FLOW_PENDING, &flow->flags) ||
@@ -1040,7 +1071,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
  		return;
  
  	offload = nf_flow_offload_work_alloc(flowtable, flow, FLOW_CLS_REPLACE);
-@@ -1467,7 +1669,8 @@
+@@ -1490,7 +1718,8 @@
  void nf_flow_offload_add(struct nf_flowtable *flowtable,
  			 struct flow_offload *flow)
  {
@@ -1050,7 +1081,7 @@ Subject: [PATCH] netfilter: flowtable: smart SQM classification, BT learning and
  		return;
  
  	set_bit(NF_FLOW_HW, &flow->flags);
-@@ -1513,6 +1716,10 @@
+@@ -1545,6 +1774,10 @@
  		 */
  		interval = max_t(u64, 1, timeout >= 10 * HZ ?
  				 timeout / 2 : timeout / 10);
