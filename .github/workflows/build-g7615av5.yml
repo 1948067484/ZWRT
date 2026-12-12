@@ -93,7 +93,8 @@ jobs:
       - name: 缓存 ccache
         uses: actions/cache@v4
         with:
-          path: ~/.ccache
+          # OpenWrt rules.mk 默认 CCACHE_DIR=$(TOPDIR)/.ccache，不是 ~/.ccache
+          path: .ccache
           key: ccache-g7615av5-${{ github.run_id }}
           restore-keys: |
             ccache-g7615av5-
