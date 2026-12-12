@@ -3977,7 +3977,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  };
 --- a/drivers/net/ethernet/zte/zx279133-main.c
 +++ b/drivers/net/ethernet/zte/zx279133-main.c
-@@ -1317,12 +1317,14 @@
+@@ -1390,12 +1390,14 @@
  		return -ENODEV;
  
  	return sysfs_emit(buf,
@@ -3996,8 +3996,8 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  			  (long long)atomic64_read(&eth->rx_esp_hash_packets));
  }
  static DEVICE_ATTR_RO(npu_esp_rss);
-@@ -1413,8 +1415,8 @@
- 		"enabled=%u active=%u auto=%u route=%u ppu_armed=%u ppu_pc=%u..%u tun_dev=%s bound_dev=%s tun_devs=%s lan_dev=%s lan_gw_mac=%pM lan_net=%pI4 lan_mask=%pI4 fakeip4=%pI4/%u fakeip6=%pI6c/%u bypass_ports=%s bypass_ips=%s rx_xmit_packets=%llu rx_xmit_bytes=%llu rx_csum_valid=%llu rx_route_hits=%llu rx_bypass_hits=%llu rx_ring_drops=%llu rx_fallbacks=%llu\n",
+@@ -1495,8 +1497,8 @@
+ 		"enabled=%u active=%u auto=%u route=%u ppu_armed=%u ppu_pc=%u..%u tun_dev=%s bound_dev=%s tun_devs=%s lan_dev=%s lan_gw_mac=%pM lan_net=%pI4 lan_mask=%pI4 fakeip4=%pI4/%u fakeip6=%pI6c/%u bypass_ports=%s bypass_ips=%s acl_mode=%s acl_macs=%s rx_xmit_packets=%llu rx_xmit_bytes=%llu rx_csum_valid=%llu rx_route_hits=%llu rx_bypass_hits=%llu rx_ring_drops=%llu rx_fallbacks=%llu\n",
  		eth->tun_cfg.enabled, !!ctx, eth->tun_cfg.auto_discover,
  		eth->tun_cfg.route_fib, READ_ONCE(eth->ppu_tun_ext_active),
 -		ZX279133_PPU_TUN_D04_PC,
@@ -4007,7 +4007,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  		eth->tun_cfg.tun_name[0] ? eth->tun_cfg.tun_name : "auto",
  		(ctx && ctx->tun_dev) ? ctx->tun_dev->name : "none",
  		devs_list,
-@@ -1588,6 +1590,7 @@
+@@ -1671,6 +1673,7 @@
  	spin_lock_init(&eth->rx_buffer_lock);
  	atomic_set(&eth->rx_poll_active, 0);
  	spin_lock_init(&eth->tx_lock);
@@ -6880,7 +6880,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  		ret = zx279133_lan_port_bringup(eth);
 --- a/drivers/net/ethernet/zte/zx279133-idm.c
 +++ b/drivers/net/ethernet/zte/zx279133-idm.c
-@@ -632,13 +632,28 @@
+@@ -689,13 +689,28 @@
  }
  
  static struct net_device *
@@ -6910,7 +6910,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  
  	memcpy(fl6.saddr.s6_addr, saddr_raw, 16);
  	memcpy(fl6.daddr.s6_addr, daddr_raw, 16);
-@@ -648,6 +663,12 @@
+@@ -705,6 +720,12 @@
  			out_dev = zx279133_idm_tun_match_dev(ctx, dst->dev);
  		dst_release(dst);
  	}
@@ -6923,7 +6923,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	return out_dev;
  #else
  	return NULL;
-@@ -966,7 +987,9 @@
+@@ -1051,7 +1072,9 @@
  		    ctx->fakeip6_net_hi_be) {
  			target_dev = ctx->devs[ctx->fakeip_idx];
  		} else if (ctx->route_fib) {
@@ -6934,7 +6934,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  								l3_tail + 22);
  			if (target_dev)
  				route_hit = true;
-@@ -1559,7 +1582,7 @@
+@@ -1644,7 +1667,7 @@
  					atomic64_inc(&eth->wifi_q16_23_rx_packets);
  
  				/*
@@ -6943,7 +6943,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  				 * pointers to MT7916 RX buffers (0x62/0x63,
  				 * word1 BIT(29), or Queue 15 13B low-power RX_DMAD).
  				 * Strictly gated on woe_active so non-Wi-Fi boards
-@@ -1782,10 +1805,11 @@
+@@ -1867,10 +1890,11 @@
  				skb->ip_summed = CHECKSUM_UNNECESSARY;
  				u64_stats_inc(&stats->rx_hw_csum_packets);
  			}

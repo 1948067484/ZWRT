@@ -190,7 +190,7 @@ static_assert boundary locking:
  #define ZX279133_PPU_META3_HASH_VALID	BIT(31)
  #define ZX279133_PPU_META3_TUN_HINT	BIT(30)
  #define ZX279133_PPU_META3_L3_UNFRAG	BIT(29)
-@@ -542,8 +629,12 @@
+@@ -543,8 +630,12 @@
  #define ZX279133_MCODE_MAGIC		0xffffaaaa
  #define ZX279133_MCODE_INST_NUM	12288
  #define ZX279132_PPU_OEM_TAIL_START	16304U
@@ -205,7 +205,7 @@ static_assert boundary locking:
  #define ZX279133_MCODE_TAG_PKT_TYPE	0xbdbdbdbd
  #define ZX279133_MCODE_TAG_DUP		0xcccccccc
  #define ZX279133_MCODE_TAG_SKIP		0xdddddddd
-@@ -1019,6 +1110,7 @@
+@@ -1026,6 +1117,7 @@
  	bool is_zx279132;
  	bool has_pon_port;
  	bool multi_port_mode;
@@ -294,7 +294,7 @@ static_assert boundary locking:
  #include <linux/bitfield.h>
 --- a/drivers/net/ethernet/zte/zx279133-main.c
 +++ b/drivers/net/ethernet/zte/zx279133-main.c
-@@ -1533,7 +1533,28 @@
+@@ -1612,7 +1612,28 @@
  			eth->primary_hw_port = 6;
  		}
  	}

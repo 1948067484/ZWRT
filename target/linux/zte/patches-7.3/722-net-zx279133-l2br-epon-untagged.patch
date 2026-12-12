@@ -47,7 +47,7 @@ ONU CPU 86-100% idle during the test, dereg=0 eop_err=0, no PPPoE drops.
  #define ZX279133_MAX_L2_PON_BRIDGES		4U
  #define ZX279133_PPU_TUN_D04_PC		11800U
  #define ZX279133_PPU_TUN_D04_WORDS	56U
-@@ -109,6 +115,7 @@
+@@ -110,6 +116,7 @@
  	u8 pon_pcp;
  	u8 vlan_act;
  	bool mcast_only;
@@ -55,7 +55,7 @@ ONU CPU 86-100% idle during the test, dereg=0 eop_err=0, no PPPoE drops.
  };
  
  extern int (*zx279133_pon_flow_gem_hook)(u16 vlan_id, u8 pcp, u16 *gem_id,
-@@ -936,6 +943,7 @@
+@@ -943,6 +950,7 @@
  	u8 wifi_port_count;
  	bool vlan_filtered;
  	bool has_pon;
@@ -63,7 +63,7 @@ ONU CPU 86-100% idle during the test, dereg=0 eop_err=0, no PPPoE drops.
  	bool has_wifi;
  	bool terminates_l3;
  	bool active;
-@@ -990,10 +998,12 @@
+@@ -997,10 +1005,12 @@
  	u8 l2br_diag_count;
  	bool ppu_l2br_ext_active;
  	bool ppu_l2br_d21_active;
