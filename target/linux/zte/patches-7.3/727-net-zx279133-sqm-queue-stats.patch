@@ -373,7 +373,7 @@
 +}
 --- a/drivers/net/ethernet/zte/zx279133-offload.c
 +++ b/drivers/net/ethernet/zte/zx279133-offload.c
-@@ -1892,7 +1892,8 @@
+@@ -1904,7 +1904,8 @@
  					    struct zx279133_flow_block *block,
  					    struct zx279133_flow_entry *peer,
  					    struct zx279133_flow_spec *new_spec,
@@ -383,7 +383,7 @@
  {
  	struct zte_nppt_meter *new_meter = NULL, *old_meter = peer->meter;
  	u8 fast[ZX279133_FAST_DATA_SIZE];
-@@ -1930,8 +1931,8 @@
+@@ -1942,8 +1943,8 @@
  		new_spec->data.meter_flow_id = zte_nppt_meter_flow_id(new_meter);
  	}
  
@@ -394,7 +394,7 @@
  	if (peer->full) {
  		zx279133_fast_full_table_build(table, fast, peer->key, peer->age);
  		table_words = ARRAY_SIZE(table);
-@@ -2011,6 +2012,46 @@
+@@ -2023,6 +2024,46 @@
  			zte_nppt_meter_abandon(offload->np, new_meter);
  	}
  	return ret;
@@ -441,7 +441,7 @@
  }
  
  static int zx279133_flow_replace(struct zx279133_flow_offload *offload,
-@@ -2123,10 +2164,41 @@
+@@ -2135,10 +2176,41 @@
  		if (!peer->retired && !peer->refused && !peer->stale &&
  		    peer->fblock == block->fblock &&
  		    zx279133_flow_spec_same_forwarding(&peer->spec, &entry->spec)) {
@@ -485,7 +485,7 @@
  		}
  		/*
  		 * Break before make: a changed rule is never acknowledged as the
-@@ -2288,7 +2360,15 @@
+@@ -2300,7 +2372,15 @@
  	}
  	if (f->stats_scope.owner && f->stats_scope.get &&
  	    f->stats_scope.put && f->stats_scope.account) {
@@ -502,7 +502,7 @@
  		if (ret) {
  			NL_SET_ERR_MSG_MOD(f->common.extack,
  				"NPPT endpoint accounting groups exhausted or unreadable");
-@@ -2463,6 +2543,7 @@
+@@ -2475,6 +2555,7 @@
  	zte_nppt_rx_flow_get(offload->np);
  	zx279133_clients_sync(offload);
  	mutex_unlock(&offload->lock);
@@ -510,7 +510,7 @@
  	return 0;
  
  out_clear_ikey:
-@@ -2498,6 +2579,8 @@
+@@ -2510,6 +2591,8 @@
  	}
  	mutex_unlock(&offload->lock);
  	kfree(entry);
@@ -519,7 +519,7 @@
  	return ret;
  }
  
-@@ -3389,7 +3472,11 @@
+@@ -3401,7 +3484,11 @@
  	struct zx279133_flow_offload *offload, bool evict_ext_police)
  {
  	struct zx279133_flow_entry *entry;
@@ -531,7 +531,7 @@
  	bool split = !evict_ext_police &&
  		     zte_nppt_qos_split_enabled(offload->np);
  	u8 qmask = evict_ext_police ?
-@@ -3424,14 +3511,31 @@
+@@ -3436,14 +3523,31 @@
  		}
  		if (zx279133_flow_spec_equal(&entry->spec, &new_spec))
  			continue;

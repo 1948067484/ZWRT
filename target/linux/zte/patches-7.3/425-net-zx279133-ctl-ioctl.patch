@@ -482,7 +482,7 @@
  }
  
  /* Parsed rule identity; compare fields, never structure padding. */
-@@ -1361,10 +1377,11 @@
+@@ -1373,10 +1389,11 @@
  						   "NPPT egress queue priority must be 0..7");
  				return -EOPNOTSUPP;
  			}
@@ -498,7 +498,7 @@
  			break;
  		default:
  			NL_SET_ERR_MSG_MOD(f->common.extack, "unsupported flow action");
-@@ -1374,9 +1391,10 @@
+@@ -1386,9 +1403,10 @@
  
  	/* TCP/UDP flowtable callbacks arrive as independent direction rules. */
  	if (!data->egress_queue_set) {
@@ -512,7 +512,7 @@
  		data->egress_queue_set = true;
  	}
  
-@@ -1626,6 +1644,7 @@
+@@ -1638,6 +1656,7 @@
  	       a->data.traffic_class == b->data.traffic_class &&
  	       a->data.traffic_class_set == b->data.traffic_class_set &&
  	       a->data.egress_queue == b->data.egress_queue &&
@@ -520,7 +520,7 @@
  	       a->data.pon_tcont == b->data.pon_tcont &&
  	       a->data.egress_queue_set == b->data.egress_queue_set &&
  	       !memcmp(&a->xlate, &b->xlate, sizeof(a->xlate)) &&
-@@ -3148,26 +3167,58 @@
+@@ -3160,26 +3179,58 @@
  	return zx279133_flow_setup_block(priv, dev, data, type == TC_SETUP_FT);
  }
  
@@ -595,7 +595,7 @@
  	mutex_unlock(&offload->lock);
  	schedule_work(&zx279133_ft_resync_work);
  }
-@@ -3179,6 +3230,7 @@
+@@ -3191,6 +3242,7 @@
  
  	mutex_lock(&offload->lock);
  	if (!offload->detached) {
@@ -603,7 +603,7 @@
  		zx279133_clients_sync(offload);
  		active = true;
  	}
-@@ -3197,21 +3249,690 @@
+@@ -3209,21 +3261,690 @@
  	.resync = zx279133_offload_resync,
  };
  

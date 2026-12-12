@@ -2209,7 +2209,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
  #ifdef CONFIG_DEBUG_FS
  	unsigned long debug_cookie;
  	u64 debug_generation;
-@@ -1460,7 +1461,7 @@
+@@ -1472,7 +1473,7 @@
  		spec->wifi_sqm_qos = spec->multi_port &&
  				     (*egress == ZX279133_FLOW_PORT_LAN ||
  				      spec->wan_egress_ssch) &&
@@ -2218,7 +2218,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
  				     zte_nppt_qos_split_enabled(offload->np);
  	}
  	if (*pppoe_sid && *ingress != ZX279133_FLOW_PORT_LAN) {
-@@ -2354,6 +2355,8 @@
+@@ -2366,6 +2367,8 @@
  			true);
  	__module_get(THIS_MODULE);
  	entry->module_pinned = true;
@@ -2227,7 +2227,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
  	zx279133_clients_sync(offload);
  	mutex_unlock(&offload->lock);
  	return 0;
-@@ -2510,6 +2513,10 @@
+@@ -2522,6 +2525,10 @@
  	zte_nppt_wanid_put(offload->np, entry->wanid, entry->nat_users);
  	if (zte_nppt_host_put(offload->np, entry->host))
  		dev_warn(offload->dev, "Host deletion failed; npu retained the slot\n");
@@ -2238,7 +2238,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
  	if (retire) {
  		/* Only cookie, identity and the final delta survive; no HW resources. */
  		entry->host = NULL;
-@@ -2765,8 +2772,8 @@
+@@ -2777,8 +2784,8 @@
  	struct flow_block_cb *block_cb;
  	flow_setup_cb_t *cb = zx279133_flow_block_cb;
  
@@ -2249,7 +2249,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
  	    f->binder_type != FLOW_BLOCK_BINDER_TYPE_CLSACT_INGRESS)
  		return -EOPNOTSUPP;
  	f->driver_block_list = &offload->block_cb_list;
-@@ -2854,17 +2861,36 @@
+@@ -2866,17 +2873,36 @@
  	void (*cleanup)(struct flow_block_cb *block_cb))
  {
  	struct zx279133_flow_offload *offload, *target = NULL;
@@ -2288,7 +2288,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
  			kref_get(&offload->ref);
  			target = offload;
  			break;
-@@ -3285,7 +3311,7 @@
+@@ -3297,7 +3323,7 @@
  					(new_spec.egress == ZX279133_FLOW_PORT_LAN ||
  					 new_spec.wan_egress_ssch) &&
  					new_spec.gemport >= 16U &&

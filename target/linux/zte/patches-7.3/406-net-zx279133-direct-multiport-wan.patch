@@ -9553,7 +9553,7 @@ offload patches completely clean for DSA-switched routers (ZTE SR1010).
  };
  
  struct zx279133_stat_group;
-@@ -617,8 +638,8 @@
+@@ -629,8 +650,8 @@
  		zx279133_fast_key_build_v6(key, &reply, spec->ip_proto);
  	} else {
  		zx279133_fast_key_build(key, &reply.tuple, spec->ip_proto);
@@ -9564,7 +9564,7 @@ offload patches completely clean for DSA-switched routers (ZTE SR1010).
  }
  
  /* The two callbacks describe opposite wire domains, not necessarily the
-@@ -679,10 +700,12 @@
+@@ -691,10 +712,12 @@
  	if (has_stat)
  		fast[29] |= BIT(4);
  	fast[30] = BIT(5) | BIT(4) | BIT(3);
@@ -9580,7 +9580,7 @@ offload patches completely clean for DSA-switched routers (ZTE SR1010).
  		 */
  		fast[29] |= BIT(1);
  	}
-@@ -720,7 +743,8 @@
+@@ -732,7 +755,8 @@
  	 * two LAN ports either side may be translated, when one of them is a
  	 * second WAN.
  	 */
@@ -9590,7 +9590,7 @@ offload patches completely clean for DSA-switched routers (ZTE SR1010).
  	    xlate->src_port != data->tuple.src_port) {
  		put_unaligned(ntohs(xlate->src_port), (u16 *)fast);
  		fast[30] |= BIT(1);
-@@ -1051,7 +1075,9 @@
+@@ -1063,7 +1087,9 @@
  	struct flow_action_entry *act;
  	struct net_device *idev;
  	struct net_device *odev = NULL;
@@ -9600,7 +9600,7 @@ offload patches completely clean for DSA-switched routers (ZTE SR1010).
  	bool nat66_rewrite = false;
  	u16 igemport;
  	int i, ret;
-@@ -1084,13 +1110,18 @@
+@@ -1096,13 +1122,18 @@
  		    (vlan.mask->vlan_eth_type &&
  		     (vlan.mask->vlan_eth_type != htons(0xffff) ||
  		      (vlan.key->vlan_eth_type != htons(ETH_P_IP) &&
@@ -9620,7 +9620,7 @@ offload patches completely clean for DSA-switched routers (ZTE SR1010).
  				   vlan.key->vlan_eth_type == htons(ETH_P_PPP_SES));
  	}
  	if (rule->match.dissector->used_keys & ~supported_keys) {
-@@ -1121,6 +1152,7 @@
+@@ -1133,6 +1164,7 @@
  		return -EOPNOTSUPP;
  	}
  
@@ -9628,7 +9628,7 @@ offload patches completely clean for DSA-switched routers (ZTE SR1010).
  	idev = bind_dev;
  	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_META)) {
  		flow_rule_match_meta(rule, &meta);
-@@ -1160,7 +1192,8 @@
+@@ -1172,7 +1204,8 @@
  
  	flow_rule_match_basic(rule, &basic);
  	if ((basic.key->n_proto != htons(*ipv6 ? ETH_P_IPV6 : ETH_P_IP) &&
@@ -9638,7 +9638,7 @@ offload patches completely clean for DSA-switched routers (ZTE SR1010).
  	       basic.key->n_proto == htons(ETH_P_8021Q))) ||
  	    basic.mask->n_proto != htons(0xffff) ||
  	    basic.mask->ip_proto != 0xff ||
-@@ -1283,9 +1316,10 @@
+@@ -1295,9 +1328,10 @@
  			data->vlan_tci = data->vlan.tci;
  			break;
  		case FLOW_ACTION_POLICE:
@@ -9651,7 +9651,7 @@ offload patches completely clean for DSA-switched routers (ZTE SR1010).
  				return -EOPNOTSUPP;
  			}
  			if (data->police_set || act->police.rate_pkt_ps ||
-@@ -1315,7 +1349,9 @@
+@@ -1327,7 +1361,9 @@
  						   "NPPT egress queue priority must be 0..7");
  				return -EOPNOTSUPP;
  			}
@@ -9662,7 +9662,7 @@ offload patches completely clean for DSA-switched routers (ZTE SR1010).
  			data->egress_queue_set = true;
  			break;
  		default:
-@@ -1326,7 +1362,9 @@
+@@ -1338,7 +1374,9 @@
  
  	/* TCP/UDP flowtable callbacks arrive as independent direction rules. */
  	if (!data->egress_queue_set) {
@@ -9673,7 +9673,7 @@ offload patches completely clean for DSA-switched routers (ZTE SR1010).
  		data->egress_queue_set = true;
  	}
  
-@@ -1362,7 +1400,10 @@
+@@ -1374,7 +1412,10 @@
  	}
  	if (*egress == ZX279133_FLOW_PORT_NONE || !*gemport ||
  	    (*ingress == ZX279133_FLOW_PORT_WAN &&
@@ -9685,7 +9685,7 @@ offload patches completely clean for DSA-switched routers (ZTE SR1010).
  		NL_SET_ERR_MSG_MOD(f->common.extack, "unsupported egress or WAN-to-WAN path");
  		return -EOPNOTSUPP;
  	}
-@@ -1385,21 +1426,27 @@
+@@ -1397,21 +1438,27 @@
  		return -EOPNOTSUPP;
  	}
  	if (data->vlan.tagged &&
@@ -9718,7 +9718,7 @@ offload patches completely clean for DSA-switched routers (ZTE SR1010).
  		return -EOPNOTSUPP;
  	}
  
-@@ -1570,7 +1617,9 @@
+@@ -1582,7 +1629,9 @@
  	       a->nat_users == b->nat_users &&
  	       a->ingress == b->ingress && a->egress == b->egress &&
  	       a->gemport == b->gemport && a->pppoe_sid == b->pppoe_sid &&
@@ -9729,7 +9729,7 @@ offload patches completely clean for DSA-switched routers (ZTE SR1010).
  }
  
  /*
-@@ -1718,7 +1767,8 @@
+@@ -1730,7 +1779,8 @@
  			    spec.egress == ZX279133_FLOW_PORT_LAN;
  	if (entry->upstream)
  		zx279133_fast_reply_key_build(entry->reply_key, &entry->spec,
@@ -9739,7 +9739,7 @@ offload patches completely clean for DSA-switched routers (ZTE SR1010).
  			zx279133_vlan_egress_vid(&spec.data) : 0);
  
  	mutex_lock(&offload->lock);
-@@ -1843,6 +1893,8 @@
+@@ -1855,6 +1905,8 @@
  		if ((spec.data.vlan.tagged || spec.data.vlan_push ||
  		     peer->spec.data.vlan.tagged || peer->spec.data.vlan_push) &&
  		    !zx279133_flow_vlan_peer_matches(&spec.data, &peer->spec.data,
@@ -9748,7 +9748,7 @@ offload patches completely clean for DSA-switched routers (ZTE SR1010).
  					 zx279133_wan_vlan_enabled(offload->np))) {
  			NL_SET_ERR_MSG_MOD(f->common.extack,
  				"NPPT VLAN reverse action does not match upstream VID");
-@@ -2010,7 +2062,8 @@
+@@ -2022,7 +2074,8 @@
  		xa_erase(&offload->flows, f->cookie);
  		goto out_clear_ikey;
  	}
@@ -9758,7 +9758,7 @@ offload patches completely clean for DSA-switched routers (ZTE SR1010).
  		entry->host = zte_nppt_host_get(offload->np,
  						spec.data.eth.h_dest,
  						spec.gemport);
-@@ -2846,14 +2899,43 @@
+@@ -2858,14 +2911,43 @@
  	return zx279133_flow_setup_block(priv, dev, data, type == TC_SETUP_FT);
  }
  
@@ -9803,7 +9803,7 @@ offload patches completely clean for DSA-switched routers (ZTE SR1010).
  }
  
  static const struct zte_nppt_client_ops zx279133_offload_ops = {
-@@ -2861,6 +2943,7 @@
+@@ -2873,6 +2955,7 @@
  	.detach = zx279133_offload_detach,
  	.setup_tc = zx279133_offload_setup_tc,
  	.active = zx279133_offload_active,

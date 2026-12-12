@@ -3714,7 +3714,30 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	bool ppu_tun_ext_active;
  	u64 ppu_tun_d04_prog[ZX279133_PPU_TUN_D04_WORDS];
  	atomic64_t rx_esp_hash_packets;
-@@ -1634,7 +1755,7 @@
+@@ -1308,6 +1429,14 @@
+ 		u64 key;
+ 		unsigned long stamp;
+ 	} tun_sta_cache[2][16];
++	struct {
++		u8 saddr[16];
++		u8 daddr[16];
++		const struct zx279133_tun_ctx *ctx;
++		struct net_device *dev;
++		int genid;
++		bool valid;
++	} tun_v6_rt_cache[2][16];
+ 	u32 rx_hash_loads;
+ 	u8 rx_rss_map[2]; /* WAN, LAN: each bit selects one Linux RX queue. */
+ 	u8 saved_rx_rss_map[2];
+@@ -1376,6 +1505,7 @@
+ 	spinlock_t wifi_sta_lock;
+ 	spinlock_t wifi_reorder_lock;
+ 	DECLARE_BITMAP(wifi_sta_slot_used, ZX279133_WIFI_MAX_STA_SLOTS);
++	DECLARE_BITMAP(wifi_wcid_valid, ZX279133_WIFI_MAX_WCIDS);
+ 	struct zx279133_wifi_sta_entry wifi_stas[ZX279133_WIFI_MAX_WCIDS];
+ 	struct zx279133_wifi_ba_entry wifi_bas[ZTE_WOE_REORDER_MAX_BAIDS];
+ 	zte_wifi_rx_trap_cb_t __rcu wifi_rx_trap_cb;
+@@ -1634,7 +1764,7 @@
  void zx279133_route_set(struct zx279133_eth *eth, bool enabled);
  int zx279133_vlan_runtime_prepare(struct zx279133_eth *eth);
  int zx279133_direct_port_bringup(struct zx279133_eth *eth, u32 hw_port);
@@ -3723,7 +3746,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  int zx279133_spa_pkt_type_runtime(struct zx279133_eth *eth);
  int zx279133_spa_install_zx201_tpids(struct zx279133_eth *eth);
  void zx279133_smac_init(struct zx279133_eth *eth, unsigned int smac_idx);
-@@ -1750,6 +1871,7 @@
+@@ -1750,6 +1880,7 @@
  				    unsigned int smac_idx);
  void zx279133_xmac_stats_work(struct work_struct *work);
  
@@ -4211,7 +4234,68 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	if (!READ_ONCE(slot->is_usb) &&
  	    (READ_ONCE(eth->woe_ops) != &zx279133_mtk_woe_ops ||
  	     READ_ONCE(eth->wifi_woe_hw_active) ||
-@@ -817,9 +821,9 @@
+@@ -720,13 +724,53 @@
+ 		skb->zte_wifi_punted = 1;
+ 		skb_reset_mac_header(skb);
+ 		proto = eth_hdr(skb)->h_proto;
+-		if ((proto == htons(ETH_P_8021Q) ||
+-		     proto == htons(ETH_P_8021AD)) &&
+-		    skb->len >= VLAN_ETH_HLEN)
+-			nhoff = VLAN_ETH_HLEN;
+-		skb_set_network_header(skb, nhoff);
+-		skb_reset_mac_len(skb);
+-		skb->protocol = proto;
++		{
++			__be16 inner_proto = proto;
++
++			if (proto == htons(ETH_P_8021Q) ||
++			    proto == htons(ETH_P_8021AD)) {
++				struct vlan_hdr _vh;
++				const struct vlan_hdr *vh;
++
++				vh = skb_header_pointer(skb, ETH_HLEN,
++							sizeof(_vh), &_vh);
++				if (vh) {
++					nhoff = VLAN_ETH_HLEN;
++					inner_proto =
++						vh->h_vlan_encapsulated_proto;
++					if (!skb->priority)
++						skb->priority =
++							ntohs(vh->h_vlan_TCI) >>
++							VLAN_PRIO_SHIFT;
++				}
++			}
++			skb_set_network_header(skb, nhoff);
++			skb_reset_mac_len(skb);
++			skb->protocol = proto;
++			if (!skb->priority) {
++				if (inner_proto == htons(ETH_P_IP)) {
++					struct iphdr _iph;
++					const struct iphdr *iph;
++
++					iph = skb_header_pointer(skb, nhoff,
++								 sizeof(_iph),
++								 &_iph);
++					if (iph)
++						skb->priority =
++							(iph->tos >> 5) & 0x7U;
++				} else if (inner_proto == htons(ETH_P_IPV6)) {
++					u8 _v6_b0;
++					const u8 *v6_b0;
++
++					v6_b0 = skb_header_pointer(
++						skb, nhoff, sizeof(_v6_b0),
++						&_v6_b0);
++					if (v6_b0)
++						skb->priority =
++							(*v6_b0 >> 1) & 0x7U;
++				}
++			}
++		}
+ 	}
+ 
+ 	if (likely(!net_xmit_eval(dev_queue_xmit(skb)))) {
+@@ -817,9 +861,9 @@
  			return;
  	}
  	/*
@@ -4223,7 +4307,58 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	 */
  	(void)zx279133_np_wltbl_init_locked(eth, woe_hw, false, false);
  	(void)zx279133_np_wifi_woe_mode_sync_locked(eth, woe_hw);
-@@ -1261,6 +1265,15 @@
+@@ -927,7 +971,7 @@
+ 		return false;
+ 
+ 	spin_lock_irqsave((spinlock_t *)&eth->wifi_sta_lock, flags);
+-	for (i = 0; i < ZX279133_WIFI_MAX_WCIDS; i++) {
++	for_each_set_bit(i, eth->wifi_wcid_valid, ZX279133_WIFI_MAX_WCIDS) {
+ 		if (eth->wifi_stas[i].valid &&
+ 		    eth->wifi_stas[i].vport == vport &&
+ 		    ether_addr_equal(eth->wifi_stas[i].mac, mac)) {
+@@ -959,7 +1003,7 @@
+ 
+ 	now = jiffies;
+ 	spin_lock_irqsave(&eth->wifi_sta_lock, flags);
+-	for (i = 0; i < ZX279133_WIFI_MAX_WCIDS; i++) {
++	for_each_set_bit(i, eth->wifi_wcid_valid, ZX279133_WIFI_MAX_WCIDS) {
+ 		if (eth->wifi_stas[i].valid &&
+ 		    ether_addr_equal(eth->wifi_stas[i].mac, mac)) {
+ 			WRITE_ONCE(eth->wifi_stas[i].last_hw_active, now);
+@@ -999,7 +1043,8 @@
+ 	eth = rcu_dereference(zx279133_wifi_primary_eth);
+ 	if (eth && READ_ONCE(eth->wifi_woe_hw_active)) {
+ 		spin_lock_irqsave(&eth->wifi_sta_lock, flags);
+-		for (i = 0; i < ZX279133_WIFI_MAX_WCIDS; i++) {
++		for_each_set_bit(i, eth->wifi_wcid_valid,
++				 ZX279133_WIFI_MAX_WCIDS) {
+ 			if (eth->wifi_stas[i].valid &&
+ 			    ether_addr_equal(eth->wifi_stas[i].mac, mac)) {
+ 				last = READ_ONCE(eth->wifi_stas[i].last_hw_active);
+@@ -1031,9 +1076,11 @@
+ 		return 0;
+ 
+ 	spin_lock_irqsave((spinlock_t *)&eth->wifi_sta_lock, flags);
+-	for (i = 0; i < ZX279133_WIFI_MAX_WCIDS && cnt < max_entries; i++) {
++	for_each_set_bit(i, eth->wifi_wcid_valid, ZX279133_WIFI_MAX_WCIDS) {
+ 		const struct zx279133_wifi_sta_entry *sta = &eth->wifi_stas[i];
+ 
++		if (cnt >= max_entries)
++			break;
+ 		if (!sta->valid || !is_valid_ether_addr(sta->mac) ||
+ 		    sta->vport < ZX279133_WIFI_VPORT_BASE ||
+ 		    sta->vport > ZX279133_WIFI_VPORT_MAX)
+@@ -1071,7 +1118,8 @@
+ 
+ 	if (!eth->woe_ext_desc_32b) {
+ 		spin_lock_irqsave((spinlock_t *)&eth->wifi_sta_lock, flags);
+-		for (i = 0; i < ZX279133_WIFI_MAX_WCIDS; i++) {
++		for_each_set_bit(i, eth->wifi_wcid_valid,
++				 ZX279133_WIFI_MAX_WCIDS) {
+ 			const struct zx279133_wifi_sta_entry *sta =
+ 				&eth->wifi_stas[i];
+ 
+@@ -1261,6 +1309,15 @@
  		slot->vport = (u8)(ZX279133_WIFI_VPORT_BASE +
  				   (slot - &eth->wifi_slots[0]));
  		slot->band_idx = band_idx;
@@ -4239,7 +4374,51 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  		slot->bss_idx = bss_idx;
  		slot->explicit_reg = explicit_reg;
  		slot->ifindex = dev->ifindex;
-@@ -2822,7 +2835,7 @@
+@@ -1714,7 +1771,8 @@
+ 				bool any_sta = false;
+ 
+ 				spin_lock_irqsave(&eth->wifi_sta_lock, flags);
+-				for (i = 0; i < ZX279133_WIFI_MAX_WCIDS; i++) {
++				for_each_set_bit(i, eth->wifi_wcid_valid,
++						 ZX279133_WIFI_MAX_WCIDS) {
+ 					if (eth->wifi_stas[i].valid &&
+ 					    eth->wifi_stas[i].vport ==
+ 						    target_vport) {
+@@ -2278,7 +2336,8 @@
+ 		 * invalid so Pass 0 clears its ZCAM slot before Pass 1 inserts.
+ 		 */
+ 		if (mac && is_valid_ether_addr(mac)) {
+-			for (j = 0; j < ZX279133_WIFI_MAX_WCIDS; j++) {
++			for_each_set_bit(j, eth->wifi_wcid_valid,
++					 ZX279133_WIFI_MAX_WCIDS) {
+ 				struct zx279133_wifi_sta_entry *other =
+ 					&eth->wifi_stas[j];
+ 
+@@ -2286,6 +2345,7 @@
+ 				    !ether_addr_equal(other->mac, mac))
+ 					continue;
+ 				other->valid = false;
++				__clear_bit(j, eth->wifi_wcid_valid);
+ 				other->dirty = true;
+ 				for (b = 0; b < ZTE_WOE_REORDER_MAX_BAIDS; b++) {
+ 					if (eth->wifi_bas[b].valid &&
+@@ -2333,6 +2393,7 @@
+ 			eth_zero_addr(sta->mac);
+ 		WRITE_ONCE(sta->last_hw_active, jiffies);
+ 		sta->valid = true;
++		__set_bit(wcid, eth->wifi_wcid_valid);
+ 		sta->dirty = true;
+ 		need_work = true;
+ 	} else {
+@@ -2340,6 +2401,7 @@
+ 			unsigned int b;
+ 
+ 			sta->valid = false;
++			__clear_bit(wcid, eth->wifi_wcid_valid);
+ 			sta->dirty = true;
+ 			need_work = true;
+ 			/* Tear down all HW BA sessions owned by this STA */
+@@ -2822,7 +2884,7 @@
  		seq_printf(s,
  			   "soc=%s mode=%s d15=%u d16=%u d17=%u d21=%u wmm_qos=%u woe_present=%u woe_enabled=%u static_key=%u red_relaxed=%u reorder=%u(active=%u,dual=%u/cap=%u,en=%#x,tu=%#x,age=%#x/%#x,bar=%lld/%lld) stas=%u(zcam=%u,mul=%u) trap62=%lld(p49=%lld,p51=%lld,r14=%lld,last_reason=0x%02x,port=%u) trap63=%lld trap_short=%lld trap_lp13b=%lld q16_23=%lld(irqs=%lld) trap64_tx=%lld rls_recycled=%lld roam_stale_del_ignored=%lld tun_xmit=%lld(%lldB) fakeip_bypass=%lld\n",
  			   eth->is_zx279132 ? "zx279132" : "zx279133",
@@ -4248,7 +4427,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  			   eth->ppu_wifi_d15_loaded ? 1U : 0U,
  			   eth->ppu_wifi_d16_loaded ? 1U : 0U,
  			   eth->ppu_wifi_d17_loaded ? 1U : 0U,
-@@ -2875,7 +2888,7 @@
+@@ -2875,7 +2937,7 @@
  
  		if (!sl->used || sl->is_usb)
  			continue;
@@ -4257,7 +4436,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  			   sl->vport, sl->ifname,
  			   sl->band_idx ? "5g/6g" : "2.4g",
  			   sl->is_wan ? "WAN" : "LAN",
-@@ -2883,6 +2896,7 @@
+@@ -2883,6 +2945,7 @@
  			   READ_ONCE(sl->isolate) ? 'I' : '-',
  			   READ_ONCE(sl->hairpin_cpu) ? 'H' : '-',
  			   READ_ONCE(sl->mc2uc) ? 'M' : '-',
@@ -4265,7 +4444,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  			   sl->bssid,
  			   (long long)atomic64_read(&sl->up_ppu_packets),
  			   (long long)atomic64_read(&sl->up_ppu_bytes),
-@@ -3005,6 +3019,37 @@
+@@ -3005,6 +3068,38 @@
  #endif
  }
  
@@ -4289,6 +4468,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
 +		if (!all_backhaul && (!mac || !ether_addr_equal(sta->mac, mac)))
 +			continue;
 +		sta->valid = false;
++		__clear_bit(i, eth->wifi_wcid_valid);
 +		sta->dirty = true;
 +		flushed++;
 +	}
@@ -4303,6 +4483,14 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  int zx279133_wifi_init(struct zx279133_eth *eth)
  {
  	unsigned int i;
+@@ -3018,6 +3113,7 @@
+ 		spin_lock_init(&eth->wifi_rx_rls_lock[i]);
+ 	atomic_set(&eth->wifi_rx_rls_active, 0);
+ 	bitmap_zero(eth->wifi_sta_slot_used, ZX279133_WIFI_MAX_STA_SLOTS);
++	bitmap_zero(eth->wifi_wcid_valid, ZX279133_WIFI_MAX_WCIDS);
+ 	for (i = 0; i < ZX279133_WIFI_MAX_WCIDS; i++)
+ 		eth->wifi_stas[i].sta_slot = ZX279133_WIFI_MAX_STA_SLOTS;
+ 	INIT_WORK(&eth->wifi_sync_work, zx279133_wifi_sync_work_fn);
 --- a/drivers/net/ethernet/zte/zx279133-qca-woe.c
 +++ b/drivers/net/ethernet/zte/zx279133-qca-woe.c
 @@ -1,8 +1,8 @@
@@ -4583,15 +4771,19 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  #include <linux/etherdevice.h>
  #include <linux/ip.h>
  #include <linux/if_bridge.h>
-@@ -29,6 +30,7 @@
+@@ -29,8 +30,11 @@
  
  #include <net/dsa.h>
  #include <net/flow_offload.h>
 +#include <net/addrconf.h>
  #include <net/ip_tunnels.h>
  #include <net/ipv6.h>
++#include <net/neighbour.h>
++#include <net/netevent.h>
  #include <net/netfilter/nf_flow_table.h>
-@@ -87,9 +89,14 @@
+ #include <net/pkt_cls.h>
+ 
+@@ -87,9 +91,14 @@
  static bool tun_4in6_offload = true;
  module_param(tun_4in6_offload, bool, 0644);
  MODULE_PARM_DESC(tun_4in6_offload, "Admit IPv4-in-IPv6 (DS-Lite/IPIP6/MAP-E) hardware offload rules");
@@ -4609,7 +4801,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  static bool multi_port_queues;
  module_param(multi_port_queues, bool, 0644);
  MODULE_PARM_DESC(multi_port_queues, "Enable multi-queue SQM hashing on multi-port PON boards (disabled pre-32M; flat Q0)");
-@@ -237,6 +244,8 @@
+@@ -237,6 +246,8 @@
  	u16 egress_mtu;
  	u16 gemport;
  	u16 pppoe_sid;
@@ -4618,7 +4810,13 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	u8 ip_proto;
  	u8 tun_4in6;
  	u8 nat_users;
-@@ -356,6 +365,10 @@
+@@ -351,11 +362,38 @@
+ 	bool mac_global_owned;
+ 	bool mac_global_saved;
+ 	struct list_head instance_node;
++	bool instance_linked;
+ 	struct delayed_work addr_work;
+ 	spinlock_t addr_lock;
  	__be32 dead_v4[8];
  	u8 dead_v4_count;
  	bool dead_v4_overflow;
@@ -4626,10 +4824,32 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
 +	u8 dead_v6_plen[16];
 +	u8 dead_v6_count;
 +	bool dead_v6_overflow;
++	u8 dead_mac[8][ETH_ALEN];
++	u8 dead_mac_count;
++	struct zx279133_neigh_ev {
++		u8 family;
++		bool valid;
++		u8 ha[ETH_ALEN];
++		union {
++			__be32 v4;
++			struct in6_addr v6;
++		};
++	} neigh_ev[16];
++	u8 neigh_ev_count;
++	struct zx279133_neigh_known {
++		u8 family;
++		bool used;
++		u8 ha[ETH_ALEN];
++		union {
++			__be32 v4;
++			struct in6_addr v6;
++		};
++	} neigh_known[64];
++	u8 neigh_known_cursor;
  };
  
  static DEFINE_MUTEX(zx279133_offload_instances_lock);
-@@ -702,7 +715,7 @@
+@@ -714,7 +752,7 @@
  		if (spec->egress == ZX279133_FLOW_PORT_WAN && data->pon_tcont)
  			qid9 |= ((u16)(data->pon_tcont & GENMASK(5, 0))) << 3;
  		else if (spec->wifi_sqm_qos)
@@ -4638,7 +4858,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  			qid9 |= BIT(8);
  		fast[28] = qid9 & 0xff;
  		fast[29] |= (qid9 >> 8) & BIT(0);
-@@ -1029,6 +1042,15 @@
+@@ -1041,6 +1079,15 @@
  	words[2] = get_unaligned_be32(&addr->s6_addr[4]);
  	words[1] = get_unaligned_be32(&addr->s6_addr[8]);
  	words[0] = get_unaligned_be32(&addr->s6_addr[12]);
@@ -4654,7 +4874,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  }
  
  static inline void zx279133_encode_dslite_hl(u8 hoplimit, u8 tclass,
-@@ -1350,8 +1372,9 @@
+@@ -1362,8 +1409,9 @@
  						   spec->tun_dipv6);
  			zx279133_encode_dslite_hl(act->tunnel->key.ttl ?: 64,
  						  act->tunnel->key.tos,
@@ -4666,7 +4886,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  						  spec->tun_hl);
  			spec->tun_4in6 = ZX279133_WANID_4IN6_ENCAP;
  			spec->nat_users |= ZX279133_WANID_USER_4IN6;
-@@ -1527,19 +1550,49 @@
+@@ -1539,19 +1587,49 @@
  	 * as when one of them serves as a second WAN.
  	 */
  	{
@@ -4719,7 +4939,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  		}
  		if (*egress == ZX279133_FLOW_PORT_WAN && pon_rc == -EAGAIN) {
  			NL_SET_ERR_MSG_MOD(f->common.extack,
-@@ -1558,7 +1611,7 @@
+@@ -1570,7 +1648,7 @@
  			return -EOPNOTSUPP;
  		}
  		/*
@@ -4728,7 +4948,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  		 * in SPR[16][18:16] and valid marker in SPR[16][24] (fast[29] BIT(0)).
  		 * Strictly gated off for wired LAN, PON WAN, and non-multi_port boards.
  		 */
-@@ -1779,6 +1832,8 @@
+@@ -1791,6 +1869,8 @@
  	       a->nat_users == b->nat_users &&
  	       a->ingress == b->ingress && a->egress == b->egress &&
  	       a->gemport == b->gemport && a->pppoe_sid == b->pppoe_sid &&
@@ -4737,7 +4957,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	       a->ip_proto == b->ip_proto && a->ipv6 == b->ipv6 &&
  	       a->multi_port == b->multi_port &&
  	       a->wan_egress_ssch == b->wan_egress_ssch &&
-@@ -1883,16 +1938,16 @@
+@@ -1895,16 +1975,16 @@
  	       a->nat_users == b->nat_users &&
  	       a->ingress == b->ingress && a->egress == b->egress &&
  	       a->gemport == b->gemport && a->pppoe_sid == b->pppoe_sid &&
@@ -4756,7 +4976,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  					    u16 stat, bool has_stat)
  {
  	struct zte_nppt_meter *new_meter = NULL, *old_meter = peer->meter;
-@@ -1900,7 +1955,7 @@
+@@ -1912,7 +1992,7 @@
  	u32 ikey[ZX279133_FAST_IKEY_SIZE / sizeof(u32)];
  	u32 table[ZX279133_ZCAM_ENTRY_SIZE / sizeof(u32)];
  	unsigned int table_words;
@@ -4765,7 +4985,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	int ret;
  
  	same_police = peer->spec.data.police_set == new_spec->data.police_set &&
-@@ -1923,7 +1978,7 @@
+@@ -1935,7 +2015,7 @@
  		    timing.packet_offset != 24 || timing.loose_length != 16000)
  			return -EOPNOTSUPP;
  		ret = zte_nppt_meter_get(offload->np, &new_spec->data.police,
@@ -4774,7 +4994,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  					 new_spec->data.police_index, &new_meter);
  		if (ret)
  			return ret;
-@@ -1957,6 +2012,14 @@
+@@ -1969,6 +2049,14 @@
  			if (ret)
  				goto err_put_new_meter;
  		}
@@ -4789,7 +5009,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  		memcpy(ikey, fast, sizeof(ikey));
  		ret = zte_nppt_ikey_write(offload->np, peer->ikey, ikey);
  		if (ret) {
-@@ -1980,13 +2043,6 @@
+@@ -1992,13 +2080,6 @@
  	}
  	peer->meter = new_meter;
  	peer->spec = *new_spec;
@@ -4803,7 +5023,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	return 0;
  
  err_restore_ikey:
-@@ -2007,6 +2063,15 @@
+@@ -2019,6 +2100,15 @@
  						ARRAY_SIZE(ikey) * 2);
  	}
  err_put_new_meter:
@@ -4819,7 +5039,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	if (!same_police && new_meter) {
  		if (zte_nppt_meter_put(offload->np, new_meter))
  			zte_nppt_meter_abandon(offload->np, new_meter);
-@@ -2061,7 +2126,7 @@
+@@ -2073,7 +2163,7 @@
  	struct net_device *bind_dev = block->ndev;
  	struct zx279133_wanid_profile profile = {};
  	struct zx279133_flow_spec spec = {};
@@ -4828,7 +5048,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	u8 fast[ZX279133_FAST_DATA_SIZE];
  	u32 ikey[ZX279133_FAST_IKEY_SIZE / sizeof(u32)];
  	u32 table[ZX279133_ZCAM_ENTRY_SIZE / sizeof(u32)];
-@@ -2137,9 +2202,49 @@
+@@ -2149,9 +2239,49 @@
  		zx279133_fast_reply_key_build(entry->reply_key, &entry->spec,
  			(spec.ipv6 ? zx279133_ipv6_vlan_enabled(offload->np) :
  				     zx279133_wan_vlan_enabled(offload->np)) ?
@@ -4879,7 +5099,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	peer = xa_load(&offload->flows, f->cookie);
  	if (peer) {
  		if (!peer->retired && peer->stale) {
-@@ -2151,7 +2256,12 @@
+@@ -2163,7 +2293,12 @@
  		if (!peer->retired && peer->fblock == block->fblock &&
  		    zx279133_flow_spec_equal(&peer->spec, &entry->spec)) {
  			if (peer->refused) {
@@ -4893,7 +5113,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  					NL_SET_ERR_MSG_MOD(f->common.extack,
  						"stacked PPPoE + 4in6 offload is disabled");
  				else
-@@ -2188,8 +2298,8 @@
+@@ -2200,8 +2335,8 @@
  					has_stat = true;
  				}
  			}
@@ -4904,7 +5124,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  							       stat, has_stat);
  			if (!ret) {
  				if (ng)
-@@ -2219,15 +2329,23 @@
+@@ -2231,15 +2366,23 @@
  	 */
  	if ((entry->lan_routed && spec.pppoe_sid) ||
  	    (spec.tun_4in6 && spec.pppoe_sid &&
@@ -4931,7 +5151,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  		ret = xa_err(xa_store(&offload->flows, f->cookie, entry,
  				      GFP_KERNEL));
  		if (ret) {
-@@ -2285,7 +2403,8 @@
+@@ -2297,7 +2440,8 @@
  		 * comes first: the hardware matches PPPoE frames by the inner
  		 * tuple and would pass them to the LAN still encapsulated.
  		 */
@@ -4941,7 +5161,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  					      zx279133_flow_reply_ht_params);
  		ret = zx279133_flow_peer_validate(peer, block->fblock, block->flowtable,
  						  f->common.extack);
-@@ -2310,7 +2429,7 @@
+@@ -2322,7 +2466,7 @@
  		}
  		pppoe = peer->pppoe;
  		if (pppoe && spec.tun_4in6 &&
@@ -4950,7 +5170,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  			NL_SET_ERR_MSG_MOD(f->common.extack,
  				"stacked PPPoE + 4in6 offload is disabled");
  			ret = -EOPNOTSUPP;
-@@ -2494,6 +2613,14 @@
+@@ -2506,6 +2650,14 @@
  			goto out_clear_ikey;
  		}
  	}
@@ -4965,7 +5185,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	table_words = full ? ARRAY_SIZE(table) : ARRAY_SIZE(ikey) * 2;
  	ret = zx279133_flow_table_write(offload, entry, table, table_words);
  	if (ret) {
-@@ -2531,12 +2658,6 @@
+@@ -2543,12 +2695,6 @@
  			goto out_clear_ikey;
  		}
  	}
@@ -4978,7 +5198,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	__module_get(THIS_MODULE);
  	entry->module_pinned = true;
  	entry->rx_counted = true;
-@@ -2550,6 +2671,8 @@
+@@ -2562,6 +2708,8 @@
  	if (entry->host && zte_nppt_host_put(offload->np, entry->host))
  		dev_warn(offload->dev, "Host cleanup retained a hardware resource\n");
  	if (!full) {
@@ -4987,7 +5207,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  		memset(ikey, 0, sizeof(ikey));
  		zte_nppt_ikey_write(offload->np, entry->ikey, ikey);
  	}
-@@ -2603,9 +2726,13 @@
+@@ -2615,9 +2763,13 @@
  	if (ret)
  		return ret;
  	if (!entry->full) {
@@ -5001,22 +5221,51 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	}
  
  	return 0;
-@@ -3190,10 +3317,12 @@
+@@ -3197,15 +3349,41 @@
+ }
+ static DECLARE_WORK(zx279133_ft_resync_work, zx279133_offload_ft_resync_fn);
+ 
++static void zx279133_offload_push_dead_mac(struct zx279133_flow_offload *offload,
++					   const u8 *ha)
++{
++	u8 k;
++
++	if (!is_valid_ether_addr(ha))
++		return;
++	for (k = 0; k < offload->dead_mac_count; k++)
++		if (ether_addr_equal(offload->dead_mac[k], ha))
++			return;
++	if (offload->dead_mac_count < ARRAY_SIZE(offload->dead_mac)) {
++		ether_addr_copy(offload->dead_mac[offload->dead_mac_count++],
++				ha);
++	} else {
++		memmove(&offload->dead_mac[0], &offload->dead_mac[1],
++			(ARRAY_SIZE(offload->dead_mac) - 1) * ETH_ALEN);
++		ether_addr_copy(
++			offload->dead_mac[ARRAY_SIZE(offload->dead_mac) - 1],
++			ha);
++	}
++}
++
+ static void zx279133_offload_addr_work(struct work_struct *work)
+ {
  	struct zx279133_flow_offload *offload =
  		container_of(work, struct zx279133_flow_offload, addr_work.work);
  	__be32 dead[ARRAY_SIZE(offload->dead_v4)];
 +	struct in6_addr dead6[ARRAY_SIZE(offload->dead_v6)];
 +	u8 dead6_plen[ARRAY_SIZE(offload->dead_v6)];
++	u8 dead_mac[ARRAY_SIZE(offload->dead_mac)][ETH_ALEN];
++	struct zx279133_neigh_ev neigh_ev[ARRAY_SIZE(offload->neigh_ev)];
  	struct zx279133_flow_entry *entry;
  	unsigned long index;
 -	bool overflow, retired = false;
 -	u8 dead_cnt;
 +	bool overflow, overflow6, retired = false;
-+	u8 dead_cnt, dead6_cnt;
++	u8 dead_cnt, dead6_cnt, dead_mac_cnt, neigh_cnt;
  	int ret;
  
  	if (READ_ONCE(offload->detached))
-@@ -3220,6 +3349,15 @@
+@@ -3232,6 +3410,25 @@
  		memcpy(dead, offload->dead_v4, dead_cnt * sizeof(dead[0]));
  	offload->dead_v4_count = 0;
  	offload->dead_v4_overflow = false;
@@ -5029,10 +5278,20 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
 +	}
 +	offload->dead_v6_count = 0;
 +	offload->dead_v6_overflow = false;
++	dead_mac_cnt = offload->dead_mac_count;
++	if (dead_mac_cnt)
++		memcpy(dead_mac, offload->dead_mac,
++		       dead_mac_cnt * sizeof(dead_mac[0]));
++	offload->dead_mac_count = 0;
++	neigh_cnt = offload->neigh_ev_count;
++	if (neigh_cnt)
++		memcpy(neigh_ev, offload->neigh_ev,
++		       neigh_cnt * sizeof(neigh_ev[0]));
++	offload->neigh_ev_count = 0;
  	spin_unlock_bh(&offload->addr_lock);
  
  	mutex_lock(&offload->lock);
-@@ -3227,10 +3365,61 @@
+@@ -3239,16 +3436,116 @@
  		bool match = false;
  		u8 k;
  
@@ -5041,6 +5300,15 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  			continue;
  
 -		for (k = 0; k < dead_cnt; k++) {
++		if (!entry->spec.pppoe_sid) {
++			for (k = 0; !match && k < dead_mac_cnt; k++) {
++				if (ether_addr_equal(
++					    entry->spec.data.eth.h_dest,
++					    dead_mac[k]))
++					match = true;
++			}
++		}
++
 +		if (entry->spec.ipv6) {
 +			if (overflow6)
 +				match = true;
@@ -5061,6 +5329,20 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
 +				     ipv6_prefix_equal(&entry->spec.xlate_dst_v6, &dead6[k], plen)))
 +					match = true;
 +			}
++			if (!match && !entry->spec.pppoe_sid) {
++				for (k = 0; !match && k < neigh_cnt; k++) {
++					if (neigh_ev[k].family != AF_INET6 ||
++					    !ipv6_addr_equal(
++						    &entry->spec.xlate_dst_v6,
++						    &neigh_ev[k].v6))
++						continue;
++					if (!neigh_ev[k].valid ||
++					    !ether_addr_equal(
++						    entry->spec.data.eth.h_dest,
++						    neigh_ev[k].ha))
++						match = true;
++				}
++			}
 +			if (!match)
 +				continue;
 +			if (!zx279133_flow_entry_remove(offload, entry, index, NULL, true))
@@ -5071,7 +5353,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
 +		if (entry->spec.tun_4in6) {
 +			if (overflow6)
 +				match = true;
-+			if (!match && dead6_cnt) {
++			if (!match && (dead6_cnt || neigh_cnt)) {
 +				struct in6_addr tun_s, tun_d;
 +
 +				zx279133_decode_ipv6_words(
@@ -5089,6 +5371,18 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
 +					     ipv6_prefix_equal(&tun_d, &dead6[k], plen)))
 +						match = true;
 +				}
++				if (!match && !entry->spec.pppoe_sid) {
++					for (k = 0; !match && k < neigh_cnt;
++					     k++) {
++						if (neigh_ev[k].family ==
++							    AF_INET6 &&
++						    !neigh_ev[k].valid &&
++						    ipv6_addr_equal(
++							    &tun_d,
++							    &neigh_ev[k].v6))
++							match = true;
++					}
++				}
 +			}
 +		}
 +
@@ -5096,10 +5390,31 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  			if (entry->spec.data.tuple.src_addr == dead[k] ||
  			    entry->spec.data.tuple.dst_addr == dead[k] ||
  			    entry->spec.xlate.src_addr == dead[k] ||
-@@ -3309,6 +3498,64 @@
+ 			    entry->spec.xlate.dst_addr == dead[k]) {
+ 				match = true;
+ 				break;
++			}
++		}
++		if (!match && !entry->spec.pppoe_sid &&
++		    !entry->spec.tun_4in6) {
++			for (k = 0; !match && k < neigh_cnt; k++) {
++				if (neigh_ev[k].family != AF_INET ||
++				    entry->spec.xlate.dst_addr !=
++					    neigh_ev[k].v4)
++					continue;
++				if (!neigh_ev[k].valid ||
++				    !ether_addr_equal(
++					    entry->spec.data.eth.h_dest,
++					    neigh_ev[k].ha))
++					match = true;
+ 			}
+ 		}
+ 		if (!match && entry->snat && (entry->pppoe || entry->flowtable) &&
+@@ -3320,6 +3617,219 @@
+ 
  static struct notifier_block zx279133_offload_inetaddr_nb = {
  	.notifier_call = zx279133_offload_inetaddr_event,
- };
++};
 +
 +#if IS_ENABLED(CONFIG_IPV6)
 +static int zx279133_offload_inet6addr_event(struct notifier_block *nb,
@@ -5158,10 +5473,189 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
 +	.notifier_call = zx279133_offload_inet6addr_event,
 +};
 +#endif
++
++static bool zx279133_neigh_ip_match(u8 family, __be32 v4,
++				    const struct in6_addr *v6,
++				    u8 other_family, __be32 other_v4,
++				    const struct in6_addr *other_v6)
++{
++	if (family != other_family)
++		return false;
++	return family == AF_INET ? (v4 == other_v4) :
++				   ipv6_addr_equal(v6, other_v6);
++}
++
++static int zx279133_offload_netevent(struct notifier_block *nb,
++				     unsigned long event, void *ptr)
++{
++	struct neighbour *n = ptr;
++	struct zx279133_flow_offload *offload;
++	struct in6_addr v6 = {};
++	__be32 v4 = 0;
++	u8 ha[ETH_ALEN];
++	u8 family, nud;
++	bool dead, ha_ok;
++
++	if (event != NETEVENT_NEIGH_UPDATE || !n || !n->tbl || !n->dev ||
++	    (n->dev->flags & (IFF_LOOPBACK | IFF_POINTOPOINT | IFF_NOARP)) ||
++	    n->dev->addr_len != ETH_ALEN)
++		return NOTIFY_DONE;
++
++	family = n->tbl->family;
++	if (family == AF_INET) {
++		memcpy(&v4, n->primary_key, sizeof(v4));
++		if (!v4 || ipv4_is_multicast(v4) || ipv4_is_lbcast(v4) ||
++		    ipv4_is_loopback(v4))
++			return NOTIFY_DONE;
++	} else if (family == AF_INET6) {
++		memcpy(&v6, n->primary_key, sizeof(v6));
++		if (ipv6_addr_any(&v6) || ipv6_addr_is_multicast(&v6) ||
++		    ipv6_addr_loopback(&v6))
++			return NOTIFY_DONE;
++	} else {
++		return NOTIFY_DONE;
++	}
++
++	nud = READ_ONCE(n->nud_state);
++	dead = READ_ONCE(n->dead);
++	if (dead && !(nud & NUD_FAILED))
++		return NOTIFY_DONE;
++	if (!(nud & (NUD_VALID | NUD_FAILED)))
++		return NOTIFY_DONE;
++
++	neigh_ha_snapshot(ha, n, n->dev);
++	ha_ok = is_valid_ether_addr(ha);
++	if ((nud & NUD_VALID) && !ha_ok)
++		return NOTIFY_DONE;
++
++	rcu_read_lock();
++	list_for_each_entry_rcu(offload, &zx279133_offload_instances,
++				instance_node) {
++		struct zx279133_neigh_known *known = NULL;
++		struct zx279133_neigh_ev *ev = NULL;
++		bool wake = false;
++		u8 k;
++
++		if (READ_ONCE(offload->detached))
++			continue;
++
++		spin_lock_bh(&offload->addr_lock);
++		for (k = 0; k < ARRAY_SIZE(offload->neigh_known); k++) {
++			struct zx279133_neigh_known *cand =
++				&offload->neigh_known[k];
++
++			if (cand->used &&
++			    zx279133_neigh_ip_match(family, v4, &v6,
++						    cand->family, cand->v4,
++						    &cand->v6)) {
++				known = cand;
++				break;
++			}
++		}
++
++		if (nud & NUD_VALID) {
++			if (known && ether_addr_equal(known->ha, ha)) {
++				spin_unlock_bh(&offload->addr_lock);
++				continue;
++			}
++			if (known) {
++				zx279133_offload_push_dead_mac(offload,
++							       known->ha);
++				ether_addr_copy(known->ha, ha);
++			} else {
++				u8 slot = offload->neigh_known_cursor++ &
++					  (ARRAY_SIZE(offload->neigh_known) - 1);
++
++				known = &offload->neigh_known[slot];
++				known->used = true;
++				known->family = family;
++				ether_addr_copy(known->ha, ha);
++				if (family == AF_INET)
++					known->v4 = v4;
++				else
++					known->v6 = v6;
++			}
++			wake = true;
++		} else {
++			/* NUD_FAILED: ignore unresolved dead-IP probes */
++			if (!known && !ha_ok) {
++				spin_unlock_bh(&offload->addr_lock);
++				continue;
++			}
++			if (known) {
++				zx279133_offload_push_dead_mac(offload,
++							       known->ha);
++				known->used = false;
++			}
++			if (ha_ok)
++				zx279133_offload_push_dead_mac(offload, ha);
++			wake = true;
++		}
++
++		for (k = 0; k < offload->neigh_ev_count; k++) {
++			if (zx279133_neigh_ip_match(family, v4, &v6,
++						    offload->neigh_ev[k].family,
++						    offload->neigh_ev[k].v4,
++						    &offload->neigh_ev[k].v6)) {
++				ev = &offload->neigh_ev[k];
++				break;
++			}
++		}
++		if (!ev && offload->neigh_ev_count <
++				   ARRAY_SIZE(offload->neigh_ev))
++			ev = &offload->neigh_ev[offload->neigh_ev_count++];
++		if (ev) {
++			ev->family = family;
++			ev->valid = !!(nud & NUD_VALID);
++			if (ev->valid)
++				ether_addr_copy(ev->ha, ha);
++			else
++				eth_zero_addr(ev->ha);
++			if (family == AF_INET)
++				ev->v4 = v4;
++			else
++				ev->v6 = v6;
++		}
++		spin_unlock_bh(&offload->addr_lock);
++
++		if (wake && !READ_ONCE(offload->detached))
++			mod_delayed_work(system_dfl_wq, &offload->addr_work, 0);
++	}
++	rcu_read_unlock();
++	return NOTIFY_DONE;
++}
++
++static struct notifier_block zx279133_offload_netevent_nb = {
++	.notifier_call = zx279133_offload_netevent,
+ };
  
  static struct zte_nppt *zx279133_sqm_active_np;
- 
-@@ -3519,8 +3766,8 @@
+@@ -3401,7 +3911,8 @@
+ 	zx279133_flows_debugfs_init(offload);
+ 	zx279133_diag_init(offload);
+ 	mutex_lock(&zx279133_offload_instances_lock);
+-	list_add_tail(&offload->instance_node, &zx279133_offload_instances);
++	offload->instance_linked = true;
++	list_add_tail_rcu(&offload->instance_node, &zx279133_offload_instances);
+ 	WRITE_ONCE(zx279133_sqm_active_np, np);
+ 	mutex_unlock(&zx279133_offload_instances_lock);
+ 	nf_flow_sqm_set_hw_ops(&zx279133_sqm_hw_ops);
+@@ -3452,9 +3963,12 @@
+ 	mutex_lock(&zx279133_offload_instances_lock);
+ 	if (READ_ONCE(zx279133_sqm_active_np) == offload->np)
+ 		WRITE_ONCE(zx279133_sqm_active_np, NULL);
+-	if (!list_empty(&offload->instance_node))
+-		list_del_init(&offload->instance_node);
++	if (offload->instance_linked) {
++		list_del_rcu(&offload->instance_node);
++		offload->instance_linked = false;
++	}
+ 	mutex_unlock(&zx279133_offload_instances_lock);
++	synchronize_rcu();
+ 	cancel_delayed_work_sync(&offload->addr_work);
+ 	/* The supplier holds datapath_lock. No new hardware callbacks can start. */
+ 	zte_nppt_get_info(offload->np, &info);
+@@ -3531,8 +4045,8 @@
  			stat = ng->id;
  			has_stat = true;
  		}
@@ -5172,7 +5666,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  							      stat, has_stat);
  		if (update_ret) {
  			if (ng)
-@@ -3776,7 +4023,7 @@
+@@ -3788,7 +4302,7 @@
  				qst->flags |= ZTE_NPU_QOS_F_MAC_LIMIT_ENABLED;
  			if (READ_ONCE(experimental_nat66))
  				qst->flags |= ZTE_NPU_QOS_F_NAT66_ENABLED;
@@ -5181,7 +5675,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  				qst->flags |= ZTE_NPU_QOS_F_4IN6_PPPOE_ENABLED;
  			if (copy_to_user(uarg, qst, sizeof(*qst)))
  				ret = -EFAULT;
-@@ -3821,7 +4068,7 @@
+@@ -3833,7 +4347,7 @@
  					   !!(qreq.flags_val &
  					      ZTE_NPU_QOS_F_NAT66_ENABLED));
  			if (qreq.flags_mask & ZTE_NPU_QOS_F_4IN6_PPPOE_ENABLED)
@@ -5190,7 +5684,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  					   !!(qreq.flags_val &
  					      ZTE_NPU_QOS_F_4IN6_PPPOE_ENABLED));
  		}
-@@ -4216,6 +4463,51 @@
+@@ -4228,6 +4742,51 @@
  		kfree(treq);
  		break;
  	}
@@ -5242,55 +5736,69 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	default:
  		ret = -ENOTTY;
  		break;
-@@ -4245,16 +4537,29 @@
+@@ -4257,26 +4816,40 @@
  	ret = register_inetaddr_notifier(&zx279133_offload_inetaddr_nb);
  	if (ret)
  		return ret;
 +#if IS_ENABLED(CONFIG_IPV6)
 +	ret = register_inet6addr_notifier(&zx279133_offload_inet6addr_nb);
-+	if (ret) {
-+		unregister_inetaddr_notifier(&zx279133_offload_inetaddr_nb);
-+		return ret;
-+	}
++	if (ret)
++		goto err_inet;
 +#endif
++	ret = register_netevent_notifier(&zx279133_offload_netevent_nb);
++	if (ret)
++		goto err_inet6;
  	ret = misc_register(&zx279133_ctl_misc);
- 	if (ret) {
+-	if (ret) {
 -		unregister_inetaddr_notifier(&zx279133_offload_inetaddr_nb);
-+		#if IS_ENABLED(CONFIG_IPV6)
-+	unregister_inet6addr_notifier(&zx279133_offload_inet6addr_nb);
-+#endif
-+	unregister_inetaddr_notifier(&zx279133_offload_inetaddr_nb);
- 		return ret;
- 	}
+-		return ret;
+-	}
++	if (ret)
++		goto err_netevent;
  	ret = flow_indr_dev_register(zx279133_offload_indr_setup_cb,
  				     &zx279133_indr_cookie);
- 	if (ret) {
- 		misc_deregister(&zx279133_ctl_misc);
+-	if (ret) {
+-		misc_deregister(&zx279133_ctl_misc);
 -		unregister_inetaddr_notifier(&zx279133_offload_inetaddr_nb);
-+		#if IS_ENABLED(CONFIG_IPV6)
-+	unregister_inet6addr_notifier(&zx279133_offload_inet6addr_nb);
-+#endif
-+	unregister_inetaddr_notifier(&zx279133_offload_inetaddr_nb);
- 		return ret;
- 	}
+-		return ret;
+-	}
++	if (ret)
++		goto err_misc;
  	ret = zte_nppt_register_client(&zx279133_offload_ops);
-@@ -4263,7 +4568,10 @@
- 					 &zx279133_indr_cookie,
- 					 zx279133_flow_block_release);
- 		misc_deregister(&zx279133_ctl_misc);
+-	if (ret) {
+-		flow_indr_dev_unregister(zx279133_offload_indr_setup_cb,
+-					 &zx279133_indr_cookie,
+-					 zx279133_flow_block_release);
+-		misc_deregister(&zx279133_ctl_misc);
 -		unregister_inetaddr_notifier(&zx279133_offload_inetaddr_nb);
-+		#if IS_ENABLED(CONFIG_IPV6)
+-	}
++	if (ret)
++		goto err_indr;
++	return 0;
++
++err_indr:
++	flow_indr_dev_unregister(zx279133_offload_indr_setup_cb,
++				 &zx279133_indr_cookie,
++				 zx279133_flow_block_release);
++err_misc:
++	misc_deregister(&zx279133_ctl_misc);
++err_netevent:
++	unregister_netevent_notifier(&zx279133_offload_netevent_nb);
++err_inet6:
++#if IS_ENABLED(CONFIG_IPV6)
 +	unregister_inet6addr_notifier(&zx279133_offload_inet6addr_nb);
++err_inet:
 +#endif
 +	unregister_inetaddr_notifier(&zx279133_offload_inetaddr_nb);
- 	}
  	return ret;
  }
-@@ -4274,6 +4582,9 @@
+ 
+@@ -4286,6 +4859,10 @@
  				 &zx279133_indr_cookie,
  				 zx279133_flow_block_release);
  	misc_deregister(&zx279133_ctl_misc);
-+	#if IS_ENABLED(CONFIG_IPV6)
++	unregister_netevent_notifier(&zx279133_offload_netevent_nb);
++#if IS_ENABLED(CONFIG_IPV6)
 +	unregister_inet6addr_notifier(&zx279133_offload_inet6addr_nb);
 +#endif
  	unregister_inetaddr_notifier(&zx279133_offload_inetaddr_nb);
@@ -6372,7 +6880,61 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  		ret = zx279133_lan_port_bringup(eth);
 --- a/drivers/net/ethernet/zte/zx279133-idm.c
 +++ b/drivers/net/ethernet/zte/zx279133-idm.c
-@@ -1559,7 +1559,7 @@
+@@ -632,13 +632,28 @@
+ }
+ 
+ static struct net_device *
+-zx279133_idm_tun_lookup_v6(const struct zx279133_tun_ctx *ctx,
++zx279133_idm_tun_lookup_v6(struct zx279133_eth *eth,
++			   const struct zx279133_tun_ctx *ctx,
++			   bool secondary,
+ 			   const u8 *saddr_raw, const u8 *daddr_raw)
+ {
+ #if IS_ENABLED(CONFIG_IPV6)
++	u64 d_lo = get_unaligned((const u64 *)(daddr_raw + 8));
++	u64 s_lo = get_unaligned((const u64 *)(saddr_raw + 8));
++	unsigned int cslot = hash_64(d_lo ^ rol64(s_lo, 17), 4);
++	int genid = rt_genid_ipv6(&init_net);
+ 	struct flowi6 fl6 = {};
+ 	struct dst_entry *dst;
+ 	struct net_device *out_dev = NULL;
++
++	if (likely(eth->tun_v6_rt_cache[secondary][cslot].valid &&
++		   eth->tun_v6_rt_cache[secondary][cslot].ctx == ctx &&
++		   eth->tun_v6_rt_cache[secondary][cslot].genid == genid &&
++		   !memcmp(eth->tun_v6_rt_cache[secondary][cslot].daddr,
++			   daddr_raw, 16) &&
++		   !memcmp(eth->tun_v6_rt_cache[secondary][cslot].saddr,
++			   saddr_raw, 16)))
++		return eth->tun_v6_rt_cache[secondary][cslot].dev;
+ 
+ 	memcpy(fl6.saddr.s6_addr, saddr_raw, 16);
+ 	memcpy(fl6.daddr.s6_addr, daddr_raw, 16);
+@@ -648,6 +663,12 @@
+ 			out_dev = zx279133_idm_tun_match_dev(ctx, dst->dev);
+ 		dst_release(dst);
+ 	}
++	memcpy(eth->tun_v6_rt_cache[secondary][cslot].saddr, saddr_raw, 16);
++	memcpy(eth->tun_v6_rt_cache[secondary][cslot].daddr, daddr_raw, 16);
++	eth->tun_v6_rt_cache[secondary][cslot].ctx = ctx;
++	eth->tun_v6_rt_cache[secondary][cslot].dev = out_dev;
++	eth->tun_v6_rt_cache[secondary][cslot].genid = genid;
++	eth->tun_v6_rt_cache[secondary][cslot].valid = true;
+ 	return out_dev;
+ #else
+ 	return NULL;
+@@ -966,7 +987,9 @@
+ 		    ctx->fakeip6_net_hi_be) {
+ 			target_dev = ctx->devs[ctx->fakeip_idx];
+ 		} else if (ctx->route_fib) {
+-			target_dev = zx279133_idm_tun_lookup_v6(ctx, l3_tail + 6,
++			target_dev = zx279133_idm_tun_lookup_v6(eth, ctx,
++								secondary,
++								l3_tail + 6,
+ 								l3_tail + 22);
+ 			if (target_dev)
+ 				route_hit = true;
+@@ -1559,7 +1582,7 @@
  					atomic64_inc(&eth->wifi_q16_23_rx_packets);
  
  				/*
@@ -6381,7 +6943,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  				 * pointers to MT7916 RX buffers (0x62/0x63,
  				 * word1 BIT(29), or Queue 15 13B low-power RX_DMAD).
  				 * Strictly gated on woe_active so non-Wi-Fi boards
-@@ -1782,10 +1782,11 @@
+@@ -1782,10 +1805,11 @@
  				skb->ip_summed = CHECKSUM_UNNECESSARY;
  				u64_stats_inc(&stats->rx_hw_csum_packets);
  			}
@@ -6406,6 +6968,218 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
   *     PC 10800..10807, 100% disjoint from MAC buckets) = 2,028 flow buckets
   *   - 128-profile shared pool with logarithmic mantissa quantization under load
   */
+@@ -11,6 +11,8 @@
+ #include <linux/bitops.h>
+ #include <linux/errno.h>
+ #include <linux/export.h>
++#include <linux/hashtable.h>
++#include <linux/jhash.h>
+ #include <linux/mm.h>
+ #include <linux/slab.h>
+ #include <linux/string.h>
+@@ -35,6 +37,7 @@
+ };
+ 
+ struct zte_nppt_meter {
++	struct hlist_node shared_node;
+ 	u32 saved[4];
+ 	const void *scope;
+ 	u32 action_index;
+@@ -43,6 +46,7 @@
+ 	u16 bucket;
+ 	u8 profile;
+ 	bool used;
++	bool hashed;
+ 	bool binding_restored;
+ 	bool uncertain;
+ };
+@@ -50,11 +54,30 @@
+ struct zx279133_meter_pool {
+ 	struct meter_profile profiles[ZTE_NPPT_PLCR_PROFILES];
+ 	struct zte_nppt_meter buckets[METER_BUCKETS];
++	DECLARE_HASHTABLE(shared_ht, 8);
+ 	DECLARE_BITMAP(external_profiles, ZTE_NPPT_PLCR_PROFILES);
++	DECLARE_BITMAP(external_buckets, METER_BUCKETS);
+ 	u32 active_profiles;
+ 	u32 active_buckets;
++	u16 cursor_fast;
++	u16 cursor_ext;
+ 	bool inventoried;
+ };
++
++static u32 meter_shared_hash(const void *scope, u32 action_index)
++{
++	uintptr_t s = (uintptr_t)scope;
++
++	return jhash_2words((u32)s, action_index, (u32)((u64)s >> 32));
++}
++
++static void meter_shared_unhash(struct zte_nppt_meter *m)
++{
++	if (m->hashed) {
++		hash_del(&m->shared_node);
++		m->hashed = false;
++	}
++}
+ 
+ static u16 meter_flow_id(unsigned int bucket)
+ {
+@@ -157,6 +180,7 @@
+ 		return 0;
+ 	}
+ 	profile = &p->profiles[m->profile];
++	meter_shared_unhash(m);
+ 	m->uncertain = true;
+ 	if (!m->binding_restored) {
+ 		ret = meter_binding_restore(eth, meter_flow_id(m->bucket), m->saved);
+@@ -187,8 +211,11 @@
+ 			    struct zte_nppt_meter *m)
+ {
+ 	if (p && m && m->bucket < METER_BUCKETS && m == &p->buckets[m->bucket] &&
+-	    m->used && m->orphan_refs < m->refs)
++	    m->used && m->orphan_refs < m->refs) {
+ 		m->orphan_refs++;
++		if (m->orphan_refs >= m->refs)
++			meter_shared_unhash(m);
++	}
+ }
+ 
+ static int meter_reap(struct zx279133_meter_pool *p, struct zx279133_eth *eth)
+@@ -221,25 +248,32 @@
+ 	for (i = 0; i < METER_BUCKETS; i++)
+ 		if (p->buckets[i].used)
+ 			return -EBUSY;
+-	p->inventoried = false;
++	p->cursor_fast = 0;
++	p->cursor_ext = METER_BASE_BUCKETS;
+ 	return 0;
+ }
+ 
+ static int meter_inventory(struct zx279133_meter_pool *p, struct zx279133_eth *eth)
+ {
+ 	struct zte_nppt_plcr_binding binding;
+-	unsigned int id, slot;
++	unsigned int id, slot = 0;
+ 	int ret;
+ 
+ 	bitmap_zero(p->external_profiles, ZTE_NPPT_PLCR_PROFILES);
++	bitmap_zero(p->external_buckets, METER_BUCKETS);
+ 	for (id = 0; id < ZTE_NPPT_PLCR_FLOWS; id++) {
+-		if (meter_flow_id_to_bucket(id, &slot) && p->buckets[slot].used)
++		bool mapped = meter_flow_id_to_bucket(id, &slot);
++
++		if (mapped && p->buckets[slot].used)
+ 			continue;
+ 		ret = zx279133_native_plcr_binding_get(eth, id, &binding);
+ 		if (ret)
+ 			return ret;
+-		if (binding.enabled)
++		if (binding.enabled) {
+ 			__set_bit(binding.profile, p->external_profiles);
++			if (mapped)
++				__set_bit(slot, p->external_buckets);
++		}
+ 	}
+ 	p->inventoried = true;
+ 	return 0;
+@@ -251,21 +285,37 @@
+ 				      struct zte_nppt_meter **out_m)
+ {
+ 	struct zte_nppt_plcr_binding binding;
+-	unsigned int i;
++	unsigned int span, step, start, i;
++	u16 *cursor = NULL;
+ 	int ret;
+ 
+-	for (i = first; i < end; i++) {
+-		if (p->buckets[i].used)
++	if (first >= end)
++		return 0;
++	if (first == 0 && end == METER_FAST_BUCKETS)
++		cursor = &p->cursor_fast;
++	else if (first >= METER_BASE_BUCKETS)
++		cursor = &p->cursor_ext;
++
++	span = end - first;
++	start = (cursor && *cursor >= first && *cursor < end) ? *cursor : first;
++	for (step = 0, i = start; step < span; step++,
++	     i = (i + 1 < end) ? (i + 1) : first) {
++		if (p->buckets[i].used || test_bit(i, p->external_buckets))
+ 			continue;
+ 		ret = zx279133_native_plcr_binding_get(eth, meter_flow_id(i),
+ 						       &binding);
+ 		if (ret)
+ 			return ret;
+-		if (!binding.enabled) {
+-			*out_m = &p->buckets[i];
+-			(*out_m)->bucket = i;
+-			return 0;
++		if (binding.enabled) {
++			__set_bit(i, p->external_buckets);
++			__set_bit(binding.profile, p->external_profiles);
++			continue;
+ 		}
++		if (cursor)
++			*cursor = (i + 1 < end) ? (u16)(i + 1) : (u16)first;
++		*out_m = &p->buckets[i];
++		(*out_m)->bucket = i;
++		return 0;
+ 	}
+ 	return 0;
+ }
+@@ -296,6 +346,8 @@
+ 		*pool = kvzalloc(sizeof(**pool), GFP_KERNEL);
+ 		if (!*pool)
+ 			return -ENOMEM;
++		hash_init((*pool)->shared_ht);
++		(*pool)->cursor_ext = METER_BASE_BUCKETS;
+ 	}
+ 	p = *pool;
+ 
+@@ -308,19 +360,21 @@
+ 			return ret;
+ 	}
+ 	if (scope && action_index) {
+-		unsigned int limit = allow_extended ? METER_BUCKETS : end;
+ 		struct zte_nppt_plcr_profile q_wanted = *wanted_in;
++		struct zte_nppt_meter *shared;
++		u32 shash = meter_shared_hash(scope, action_index);
+ 
+ 		meter_quantize_profile(&q_wanted, 48U);
+-		for (i = first; i < limit; i++) {
+-			struct zte_nppt_meter *shared;
+-
+-			if (i == end && allow_extended) {
+-				i = METER_BASE_BUCKETS - 1;
+-				continue;
+-			}
+-			shared = &p->buckets[i];
+-			if (!shared->used || shared->orphan_refs >= shared->refs ||
++		hash_for_each_possible(p->shared_ht, shared, shared_node,
++				       shash) {
++			bool in_range = (shared->bucket >= first &&
++					 shared->bucket < end) ||
++					(allow_extended &&
++					 shared->bucket >= METER_BASE_BUCKETS &&
++					 shared->bucket < METER_BUCKETS);
++
++			if (!in_range || !shared->used ||
++			    shared->orphan_refs >= shared->refs ||
+ 			    shared->scope != scope ||
+ 			    shared->action_index != action_index)
+ 				continue;
+@@ -416,6 +470,11 @@
+ 		ret = -EIO;
+ 		goto rollback;
+ 	}
++	if (scope && action_index) {
++		hash_add(p->shared_ht, &m->shared_node,
++			 meter_shared_hash(scope, action_index));
++		m->hashed = true;
++	}
+ 	*out = m;
+ 	return 0;
+ rollback:
 --- a/drivers/net/ethernet/zte/zx279133-policy.h
 +++ b/drivers/net/ethernet/zte/zx279133-policy.h
 @@ -79,7 +79,7 @@
