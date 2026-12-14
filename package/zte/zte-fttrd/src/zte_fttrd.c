@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
+#include <errno.h>
 #include <fcntl.h>
 #include <net/if.h>
 #include <stdio.h>
@@ -394,7 +395,13 @@ int main(int argc, char **argv)
 
 	(void)omci_olt_open(&g_ctx);
 	int olt_rc = zx201_olt_hw_init(&g_ctx);
-	int bosa_rc = ux3326_init(&g_ctx);
+	int bosa_rc = -EIO;
+
+	if (olt_rc == 0) {
+		(void)zx201_bosa_reset_release(&g_ctx, true);
+		usleep(50000);
+		bosa_rc = ux3326_init(&g_ctx);
+	}
 	if (olt_rc == 0 && bosa_rc == 0 && g_ctx.cfg.enabled && g_ctx.bosa.calibrated)
 		(void)zx201_olt_set_laser(&g_ctx, true);
 
@@ -416,6 +423,7 @@ int main(int argc, char **argv)
 
 	/* Guaranteed laser safety shutdown (paired with kernel .release fallback) */
 	(void)zx201_olt_set_laser(&g_ctx, false);
+	(void)zx201_bosa_reset_release(&g_ctx, false);
 	write_sysfs_str("/sys/class/net/fttr0/device/fttr_onu_mask", "0x00000000\n");
 	if (g_ubus)
 		ubus_free(g_ubus);
