@@ -318,6 +318,30 @@ int zx201_olt_set_laser(struct fttr_ctx *ctx, bool on)
 	return 0;
 }
 
+/*
+ * UX3326 BOSA reset, wired to ZX279201 GPIO6 as an active-low RST_N.
+ *
+ * The MFD driver clears this bit at probe ("cold-boot safety: keep UX3326 in
+ * reset") and only ever clears it again on power-off, so it never gets
+ * released - the laser driver stays in reset and the 1490nm pump cannot be
+ * biased no matter what TX_DIS says. User space has to release it explicitly
+ * once the SerDes is powered.
+ */
+int zx201_bosa_reset_release(struct fttr_ctx *ctx, bool release)
+{
+	uint32_t cur = 0, next;
+	int rc;
+
+	rc = zx201_reg_read(ctx, ZX201_REG_GPIO_OUT, &cur);
+	if (rc < 0)
+		return rc;
+	next = release ? (cur | ZX201_UX3326_RST_N_BIT)
+		       : (cur & ~ZX201_UX3326_RST_N_BIT);
+	if (next == cur)
+		return 0;
+	return zx201_reg_write(ctx, ZX201_REG_GPIO_OUT, next);
+}
+
 static void format_gpon_sn(const uint8_t raw[8], char out[17])
 {
 	bool ascii_vendor = true;

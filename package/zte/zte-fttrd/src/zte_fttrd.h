@@ -164,6 +164,7 @@ int zx201_reg_write(struct fttr_ctx *ctx, uint32_t reg, uint32_t val);
 int zx201_olt_diag(void);
 int zx201_olt_hw_init(struct fttr_ctx *ctx);
 int zx201_olt_set_laser(struct fttr_ctx *ctx, bool on);
+int zx201_bosa_reset_release(struct fttr_ctx *ctx, bool release);
 bool zx201_olt_poll_ploam_and_ranging(struct fttr_ctx *ctx);
 int zx201_olt_isolate_onu(struct fttr_ctx *ctx, uint8_t onu_id, bool isolate);
 int zx201_olt_reboot_onu(struct fttr_ctx *ctx, uint8_t onu_id);
