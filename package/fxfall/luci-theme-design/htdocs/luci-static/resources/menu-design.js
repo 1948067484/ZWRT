@@ -7,35 +7,88 @@
 return baseclass.extend({
 	__init__: function() {
 		var params = new URLSearchParams(window.location.search);
+		var forceFlush = (params.get('menu') === 'flush');
 
-		if (params.get('menu') === 'flush') {
+		if (forceFlush) {
 			ui.menu.flushCache();
+			try {
+				window.sessionStorage.removeItem('design.menu.fw-target');
+				window.sessionStorage.removeItem('design.menu.stamp-checked');
+			} catch (e) {}
 			params.delete('menu');
 			window.history.replaceState(null, '', window.location.pathname +
 				(params.toString() ? '?' + params.toString() : '') +
 				window.location.hash);
 		}
 
-		this.dynamicMenuTargets = {};
+		this.dynamicMenuTargets = this.loadCachedDynamicTargets();
 
-		this.syncConditionalMenuCache()
-			.then(L.bind(function() {
-				return this.resolveDynamicMenuTargets()
-					.then(L.bind(function() {
-						return ui.menu.load().then(L.bind(this.render, this));
-					}, this));
-			}, this));
+		var startPromise = forceFlush
+			? this.syncConditionalMenuCache(true)
+			: Promise.resolve();
+
+		startPromise.then(L.bind(function() {
+			return ui.menu.load().then(L.bind(this.render, this));
+		}, this)).then(L.bind(function() {
+			this.refreshDynamicTargetsBackground();
+			if (!forceFlush)
+				this.syncConditionalMenuCacheBackground();
+		}, this));
 	},
 
-	resolveDynamicMenuTargets: function() {
-		this.dynamicMenuTargets = {};
-
+	loadCachedDynamicTargets: function() {
+		var targets = {};
 		if (!document.body.classList.contains('logged-in'))
-			return Promise.resolve();
+			return targets;
+		try {
+			var cached = window.sessionStorage.getItem('design.menu.fw-target');
+			if (cached && cached !== 'nftables')
+				targets['admin/status/nftables'] = cached;
+		} catch (e) {}
+		return targets;
+	},
 
-		return this.resolveFirewallMenuTarget().then(L.bind(function(target) {
-			if (target)
+	refreshDynamicTargetsBackground: function() {
+		if (!document.body.classList.contains('logged-in'))
+			return;
+		try {
+			if (window.sessionStorage.getItem('design.menu.fw-target') != null)
+				return;
+		} catch (e) {}
+
+		if (L.hasSystemFeature('firewall4')) {
+			try { window.sessionStorage.setItem('design.menu.fw-target', 'nftables'); } catch (e) {}
+			return;
+		}
+
+		this.resolveFirewallMenuTarget().then(L.bind(function(target) {
+			var val = target || 'nftables';
+			try { window.sessionStorage.setItem('design.menu.fw-target', val); } catch (e) {}
+			if (target && this.dynamicMenuTargets['admin/status/nftables'] !== target) {
 				this.dynamicMenuTargets['admin/status/nftables'] = target;
+				var link = document.querySelector('#mainmenu a[href$="/admin/status/nftables"]');
+				if (link)
+					link.setAttribute('href', L.url.apply(L, target.split('/')));
+			}
+		}, this));
+	},
+
+	syncConditionalMenuCacheBackground: function() {
+		if (!document.body.classList.contains('logged-in'))
+			return;
+		var checkKey = 'design.menu.stamp-checked';
+		var now = Date.now();
+		try {
+			var last = Number(window.sessionStorage.getItem(checkKey) || '0');
+			if (last > 0 && (now - last) < 120000)
+				return;
+			window.sessionStorage.setItem(checkKey, String(now));
+		} catch (e) {}
+
+		this.syncConditionalMenuCache(false).then(L.bind(function(changed) {
+			if (changed) {
+				ui.menu.load().then(L.bind(this.render, this));
+			}
 		}, this));
 	},
 
@@ -104,22 +157,23 @@ return baseclass.extend({
 		});
 	},
 
-	syncConditionalMenuCache: function() {
+	syncConditionalMenuCache: function(force) {
 		var storageKey = 'design.menu.condition-stamp';
 
 		if (!document.body.classList.contains('logged-in'))
-			return Promise.resolve();
+			return Promise.resolve(false);
 
 		return this.getConditionalMenuStamp().then(L.bind(function(stamp) {
 			var previousStamp = window.localStorage.getItem(storageKey);
 
-			if (previousStamp === stamp)
+			if (!force && previousStamp === stamp)
 				return false;
 
 			return this.flushBackendMenuCache().then(function() {
 				// Reload only the menu: navigating here can abort form saves.
 				ui.menu.menu = null;
 				window.localStorage.setItem(storageKey, stamp);
+				return true;
 			});
 		}, this));
 	},
@@ -142,14 +196,19 @@ return baseclass.extend({
 				this.renderTabMenu(node, url);
 		}
 
-		var showSideBtn = document.querySelector('.showSide');
-		var darkMask = document.querySelector('.darkMask');
-		
-		if (showSideBtn)
-			showSideBtn.addEventListener('click', ui.createHandlerFn(this, 'handleSidebarToggle'));
+		if (!this._boundEvents) {
+			this._boundEvents = true;
+			var showSideBtn = document.querySelector('.showSide');
+			var darkMask = document.querySelector('.darkMask');
 
-		if (darkMask)
-			darkMask.addEventListener('click', ui.createHandlerFn(this, 'handleSidebarToggle'));
+			if (showSideBtn)
+				showSideBtn.addEventListener('click', ui.createHandlerFn(this, 'handleSidebarToggle'));
+
+			if (darkMask)
+				darkMask.addEventListener('click', ui.createHandlerFn(this, 'handleSidebarToggle'));
+
+			window.addEventListener('resize', this.handleSidebarToggle, true);
+		}
 		
 		var loadingEl = document.querySelector(".main > .loading");
 		if (loadingEl) {
@@ -166,8 +225,6 @@ return baseclass.extend({
 		var mainRight = document.querySelector('.main-right');
 		if (mainRight)
 			mainRight.style.overflow = 'auto';
-			
-		window.addEventListener('resize', this.handleSidebarToggle, true);
 	},
 
 	handleMenuExpand: function(ev) {

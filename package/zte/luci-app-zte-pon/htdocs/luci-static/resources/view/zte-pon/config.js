@@ -275,6 +275,7 @@ return view.extend({
 	},
 
 	buildFactoryStrip: function(data) {
+		var self = this;
 		var fac = (data && data.factory) || {};
 		var netdevs = (data && data.netdevs) || {};
 		var ponName = (netdevs.pon && netdevs.pon.name) || 'pon';
@@ -289,6 +290,7 @@ return view.extend({
 				]),
 				E('div', { 'class': 'zpon-actions' }, [
 					E('button', {
+						'type': 'button',
 						'class': 'zpon-btn',
 						'click': function(ev) {
 							var btn = ev.currentTarget;
@@ -303,19 +305,19 @@ return view.extend({
 						}
 					}, _('Fill Empty Fields from Factory')),
 					E('button', {
+						'type': 'button',
 						'class': 'zpon-btn zpon-btn-primary',
 						'click': function(ev) {
 							var btn = ev.currentTarget;
 							btn.disabled = true;
-							api.execMgr('apply').then(function() {
-								api.notify('info', _('Current PON configuration applied to kernel and zte-pond.'));
-							}).catch(function(err) {
-								api.notify('error', _('Apply failed: %s').format(err && err.message ? err.message : String(err)));
-							}).then(function() {
+							/* Save and commit edited UCI fields before applying live. */
+							Promise.resolve(self.handleSaveApply(ev)).then(function() {
+								btn.disabled = false;
+							}, function() {
 								btn.disabled = false;
 							});
 						}
-					}, _('Apply Now'))
+					}, _('Save & Apply'))
 				])
 			]),
 			E('div', { 'class': 'zpon-hero-stats' }, [
@@ -388,9 +390,9 @@ return view.extend({
 		var o;
 
 		/* Tab 1: Link & Hardware */
-		o = s.taboption('general', form.Flag, 'enabled', _('Enable PON Subsystem'),
-			_('Turn off to stop zte-pond and power down the optical TX laser.'));
-		o.default = '1';
+		o = s.taboption('general', form.Flag, 'enabled', _('PON Optical Master Switch'),
+			_('Default off. When disabled, the optical TX laser stays off across reboots and zte-pond is not started. Enable and click Save & Apply to bring up the optical link.'));
+		o.default = '0';
 		o.rmempty = false;
 
 		o = s.taboption('general', form.ListValue, 'mode', _('PON Operating Mode'), modeDesc);

@@ -131,7 +131,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +#endif
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279133-usb.c
-@@ -0,0 +1,841 @@
+@@ -0,0 +1,848 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE ZX279133 USB WAN NPU hardware flow offload & SMAC0/PHY10 SQM shaper
@@ -621,7 +621,8 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +{
 +	int ret = zx279133_usb_start_locked(eth);
 +
-+	if (eth->usb.initialized && rcu_access_pointer(eth->usb.usb_ndev))
++	if (eth->usb.initialized &&
++	    (rcu_access_pointer(eth->usb.usb_ndev) || eth->usb.blocked))
 +		queue_work(system_long_wq, &eth->usb.work);
 +	return ret;
 +}
@@ -743,6 +744,12 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +
 +	rtnl_lock();
 +	mutex_lock(&eth->datapath_lock);
++	if (usb->blocked && eth->hardware_prepared &&
++	    !zx279133_flow_offload_reset(eth)) {
++		usb->blocked = false;
++		dev_info(eth->dev,
++			 "USB flow invalidation recovered; rebind unblocked\n");
++	}
 +	ndev = rcu_dereference_protected(usb->usb_ndev,
 +					 lockdep_is_held(&eth->datapath_lock));
 +	if (ndev && !zx279133_usb_bind_eligible(eth, ndev)) {

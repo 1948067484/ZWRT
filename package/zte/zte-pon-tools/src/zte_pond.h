@@ -244,6 +244,11 @@ int zte_load_factory_info(struct zte_factory_info *out, bool force_refresh);
 int zte_find_mtd_dev(const char *part_name, char *dev_out, size_t dev_sz,
 		     char *idx_out, size_t idx_sz);
 bool zte_mtd_has_jffs2(const char *mtd_dev);
+uint8_t *zte_extract_jffs2_buf(const uint8_t *buf, size_t len,
+			       const char *target_name, size_t *out_size);
+int zte_stage_concat_jffs2_calib(const char *part_a, const char *part_b,
+				 const char *stage_dir);
+void zte_cleanup_staged_dir(const char *stage_dir);
 
 enum zte_enh_row_mode {
 	ZTE_ENH_ROW_ZTE17		= 0, /* 17B OLT row + AES-CMAC-128 (ITU 16B auto-fallback) */
@@ -268,6 +273,7 @@ enum zte_enh_psk_src {
 /* Unified UCI configuration (/etc/config/pon + legacy fallback) */
 struct zte_uci_cfg {
 	bool enabled;
+	bool enabled_set;
 	uint8_t pon_mode;
 	char mode_str[24];
 	char netdev[16];
@@ -608,6 +614,9 @@ struct zte_pon_bin_calib_res {
 int zte_pond_main(int argc, char **argv);
 int zte_ponctl_main(int argc, char **argv);
 int zte_pon_calibrate_main(int argc, char **argv);
+bool zte_pon_calib_lock_acquire(char *lock_dir, size_t lock_sz,
+				bool *owned_out);
+void zte_pon_calib_lock_release(const char *lock_dir, bool owned);
 int zte_ponctl_calibrate_bin_run(const char *blob_path, int bus, bool force,
 				 struct zte_pon_bin_calib_res *res_out);
 

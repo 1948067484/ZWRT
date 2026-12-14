@@ -1395,7 +1395,7 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +		 *  - p2-8 (+0x08 bit 11): mux 1 = gpio2.1 (opsd-gpios).
 +		 *  - p2-9 (+0x08 bit 12): mux 1 = gpio2.2 (txp-gpios, active-low).
 +		 */
-+		if (pon->pinctrl_base) {
++		if (pon->pinctrl_base && !pon->dev->pins) {
 +			u32 val, next;
 +
 +			if (pon->use_hw_i2c0) {
@@ -9153,12 +9153,12 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +	ndev->priv_flags |= IFF_LIVE_ADDR_CHANGE;
 +	ndev->min_mtu = ETH_MIN_MTU;
 +	ndev->max_mtu = ZX279133_LAN_USER_MAX_MTU;
-+	ndev->hw_features = NETIF_F_SG | NETIF_F_IP_CSUM | NETIF_F_IPV6_CSUM |
-+			    NETIF_F_RXCSUM | NETIF_F_HW_TC |
-+			    NETIF_F_HW_VLAN_CTAG_FILTER;
++	/* IDM TX is 1-BD linear only and disables HW TX csum on PON TX. */
++	ndev->hw_features = NETIF_F_HW_TC | NETIF_F_RXHASH |
++			    NETIF_F_HW_VLAN_CTAG_FILTER |
++			    (pon->eth->is_zx279132 ? 0 : NETIF_F_RXCSUM);
 +	ndev->features = ndev->hw_features;
-+	ndev->vlan_features = NETIF_F_SG | NETIF_F_IP_CSUM |
-+			      NETIF_F_IPV6_CSUM | NETIF_F_RXCSUM;
++	ndev->vlan_features = pon->eth->is_zx279132 ? 0 : NETIF_F_RXCSUM;
 +	ndev->pcpu_stat_type = NETDEV_PCPU_STAT_TSTATS;
 +	netif_carrier_off(ndev);
 +

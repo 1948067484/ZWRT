@@ -154,13 +154,14 @@ static void ensure_pon_netdev_up(void)
 #endif
 }
 
-#define MAX_CALIB_MOUNTS	5U
+#define MAX_CALIB_MOUNTS	7U
 
 struct calib_mount {
 	char dir[256];
 	char part_idx[32];
 	char part_name[32];
 	bool mounted;
+	bool staged_tmp;
 };
 
 struct calib_cfg_map {
@@ -1057,11 +1058,33 @@ static int program_gn28l95_ascii(int fd, int bus, const char *base_dir,
 	return rc;
 }
 
-static bool acquire_calib_lock(char *lock_dir, size_t lock_sz)
+static long read_lock_holder_pid(const char *pid_path)
 {
-	char pid_path[416];
+	FILE *fp = fopen(pid_path, "r");
+	char buf[32];
+	long pid = -1;
+
+	if (!fp)
+		return -1;
+	if (fgets(buf, sizeof(buf), fp)) {
+		char *end = NULL;
+		long v = strtol(buf, &end, 10);
+		if (end != buf && v > 0)
+			pid = v;
+	}
+	fclose(fp);
+	return pid;
+}
+
+bool zte_pon_calib_lock_acquire(char *lock_dir, size_t lock_sz,
+				bool *owned_out)
+{
+	char pid_path[416], tmp_path[448];
+	long self_pid = (long)getpid();
 	const char *p = zc_rel_path(ZTE_PON_CALIB_LOCK, lock_dir, lock_sz);
 
+	if (owned_out)
+		*owned_out = false;
 	if (!p || !*p)
 		return false;
 	if (p != lock_dir)
@@ -1076,33 +1099,58 @@ static bool acquire_calib_lock(char *lock_dir, size_t lock_sz)
 			(void)mkdir(parent, 0755);
 		}
 	}
+	snprintf(pid_path, sizeof(pid_path), "%s/pid", lock_dir);
+	snprintf(tmp_path, sizeof(tmp_path), "%s/pid.tmp.%ld", lock_dir, self_pid);
+
 	for (int attempt = 0; attempt < 30; attempt++) {
 		struct stat sb;
+		long holder = read_lock_holder_pid(pid_path);
+
+		/* Re-entrant in-process pass-through (e.g. dual-BoB / --bin) */
+		if (holder == self_pid)
+			return true;
+
 		if (lstat(lock_dir, &sb) == 0 && !S_ISDIR(sb.st_mode))
 			(void)unlink(lock_dir);
 		if (mkdir(lock_dir, 0755) == 0) {
-			snprintf(pid_path, sizeof(pid_path), "%s/pid", lock_dir);
-			FILE *fp = fopen(pid_path, "w");
+			FILE *fp = fopen(tmp_path, "w");
+			bool ok = false;
 			if (fp) {
-				fprintf(fp, "%d\n", (int)getpid());
-				fclose(fp);
+				if (fprintf(fp, "%ld\n", self_pid) > 0 &&
+				    fclose(fp) == 0 &&
+				    rename(tmp_path, pid_path) == 0)
+					ok = true;
+				else
+					(void)unlink(tmp_path);
 			}
+			if (!ok) {
+				(void)unlink(pid_path);
+				(void)rmdir(lock_dir);
+				return false;
+			}
+			if (owned_out)
+				*owned_out = true;
 			return true;
 		}
 		if (errno != EEXIST)
 			return false;
-		snprintf(pid_path, sizeof(pid_path), "%s/pid", lock_dir);
-		FILE *fp = fopen(pid_path, "r");
+
+		holder = read_lock_holder_pid(pid_path);
+		if (holder == self_pid)
+			return true;
+
 		bool stale = true;
-		if (fp) {
-			char buf[32];
-			if (fgets(buf, sizeof(buf), fp)) {
-				long pid = strtol(buf, NULL, 10);
-				if (pid > 1 &&
-				    (kill((pid_t)pid, 0) == 0 || errno == EPERM))
-					stale = false;
-			}
-			fclose(fp);
+		if (holder > 1 &&
+		    (kill((pid_t)holder, 0) == 0 || errno == EPERM)) {
+			stale = false;
+		} else if (holder <= 0) {
+			struct stat dsb;
+			time_t now = time(NULL);
+			/* Grace window while peer publishes pid.tmp -> pid */
+			if (lstat(lock_dir, &dsb) == 0 &&
+			    now != (time_t)-1 && now >= dsb.st_mtime &&
+			    (now - dsb.st_mtime) <= 2)
+				stale = false;
 		}
 		if (stale) {
 			(void)unlink(pid_path);
@@ -1116,13 +1164,17 @@ static bool acquire_calib_lock(char *lock_dir, size_t lock_sz)
 	return false;
 }
 
-static void release_calib_lock(const char *lock_dir)
+void zte_pon_calib_lock_release(const char *lock_dir, bool owned)
 {
 	char pid_path[416];
+	long holder;
 
-	if (!lock_dir || !*lock_dir)
+	if (!owned || !lock_dir || !*lock_dir)
 		return;
 	snprintf(pid_path, sizeof(pid_path), "%s/pid", lock_dir);
+	holder = read_lock_holder_pid(pid_path);
+	if (holder > 0 && holder != (long)getpid())
+		return;
 	(void)unlink(pid_path);
 	(void)rmdir(lock_dir);
 }
@@ -1509,13 +1561,14 @@ static void mount_all_calib_sources(struct calib_mount mounts[MAX_CALIB_MOUNTS],
 	}
 
 #ifdef __linux__
-	static const char * const groups[4][3] = {
+	static const char * const groups[5][3] = {
 		{ "GN25L95_datas",  "GN25L95-datas",  NULL },
 		{ "parameter tags", "parameter_tags", "tagparam" },
 		{ "wlan",           NULL,             NULL },
+		{ "wlan_ext",       NULL,             NULL },
 		{ "usercfg",        NULL,             NULL },
 	};
-	for (size_t g = 0; g < 4 && nmnts < MAX_CALIB_MOUNTS; g++) {
+	for (size_t g = 0; g < 5 && nmnts < MAX_CALIB_MOUNTS; g++) {
 		char mtd_dev[64], pidx[32];
 		const char *matched_name = NULL;
 
@@ -1550,6 +1603,23 @@ static void mount_all_calib_sources(struct calib_mount mounts[MAX_CALIB_MOUNTS],
 			nmnts++;
 		} else {
 			(void)rmdir(mnt_dir);
+		}
+	}
+	if (nmnts < MAX_CALIB_MOUNTS) {
+		char concat_dir[128];
+
+		snprintf(concat_dir, sizeof(concat_dir),
+			 "/tmp/.zte-pon-calib-mnt-concat-%d", (int)getpid());
+		if (zte_stage_concat_jffs2_calib("parameter tags", "wlan",
+						 concat_dir) > 0) {
+			snprintf(mounts[nmnts].dir, sizeof(mounts[nmnts].dir),
+				 "%s", concat_dir);
+			snprintf(mounts[nmnts].part_idx, sizeof(mounts[nmnts].part_idx),
+				 "concat");
+			snprintf(mounts[nmnts].part_name, sizeof(mounts[nmnts].part_name),
+				 "parameter tags+wlan");
+			mounts[nmnts].staged_tmp = true;
+			nmnts++;
 		}
 	}
 	if (nmnts < MAX_CALIB_MOUNTS && !zc_root_prefix()[0]) {
@@ -1594,12 +1664,20 @@ int zte_pon_calibrate_main(int argc, char **argv)
 		}
 	}
 
-	if (bin_mode)
-		return zte_ponctl_calibrate_bin_run(bin_blob, bus_arg, force, NULL);
-
 	/* Acquire directory lock compatible with zte_is_calib_lock_active() */
 	char lock_dir[384] = "";
-	bool lock_held = acquire_calib_lock(lock_dir, sizeof(lock_dir));
+	bool lock_owned = false;
+	if (!zte_pon_calib_lock_acquire(lock_dir, sizeof(lock_dir), &lock_owned)) {
+		fprintf(stderr, "zte-pon-calibrate: calibration lock %s is busy\n",
+			lock_dir[0] ? lock_dir : ZTE_PON_CALIB_LOCK);
+		return 1;
+	}
+
+	if (bin_mode) {
+		int brc = zte_ponctl_calibrate_bin_run(bin_blob, bus_arg, force, NULL);
+		zte_pon_calib_lock_release(lock_dir, lock_owned);
+		return brc;
+	}
 
 	ensure_pon_netdev_up();
 
@@ -1895,6 +1973,8 @@ int zte_pon_calibrate_main(int argc, char **argv)
 
 out_cleanup:
 	for (size_t i = 0; i < nmnts; i++) {
+		if (mounts[i].staged_tmp)
+			zte_cleanup_staged_dir(mounts[i].dir);
 #ifdef __linux__
 		if (mounts[i].mounted) {
 			(void)umount(mounts[i].dir);
@@ -1904,8 +1984,7 @@ out_cleanup:
 		(void)mounts[i];
 #endif
 	}
-	if (lock_held)
-		release_calib_lock(lock_dir);
+	zte_pon_calib_lock_release(lock_dir, lock_owned);
 	return exit_rc;
 }
 
