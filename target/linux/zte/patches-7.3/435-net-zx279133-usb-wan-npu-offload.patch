@@ -2081,7 +2081,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
  }
  EXPORT_SYMBOL_GPL(zte_nppt_dev_vlan_port_pon);
  EXPORT_SYMBOL_GPL(zte_nppt_dev_port);
-@@ -3547,9 +3610,24 @@
+@@ -3546,9 +3609,24 @@
  		unsigned long wan_mask = READ_ONCE(eth->multi_wan_ports);
  		u8 active_wan = zx279133_multi_active_wan_port(eth);
  		struct net_device *pon = READ_ONCE(eth->pon_ndev);
@@ -2107,7 +2107,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
  		    (wan_mask & BIT(zx279133_pon_hw_port(eth))) &&
  		    req->active_count < ZTE_NPU_WAN_MAX_PORTS)
  			strscpy(req->active_ifnames[req->active_count++],
-@@ -3658,6 +3736,22 @@
+@@ -3657,6 +3735,22 @@
  	if (eth->multi_port_mode) {
  		u8 hw_port = 0;
  
@@ -2130,7 +2130,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
  		ret = zx279133_wan_resolve_hw_port(eth, raw_name, wan,
  						   &hw_port);
  		if (ret)
-@@ -3716,12 +3810,38 @@
+@@ -3715,12 +3809,38 @@
  	case ZTE_NPU_WAN_OP_SYNC:
  		if (eth->multi_port_mode) {
  			unsigned long new_mask = 0;
@@ -2169,7 +2169,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
  
  				r = zx279133_wan_resolve_hw_port(
  					eth, req->ifnames[i], true, &hw_port);
-@@ -3738,7 +3858,7 @@
+@@ -3737,7 +3857,7 @@
  			 * clearing existing WAN roles so the dataplane is not
  			 * dropped to an empty wan_mask.
  			 */
@@ -2178,7 +2178,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
  				ret = first_err;
  			} else {
  				ret = zx279133_multi_port_wan_sync_mask(
-@@ -4041,6 +4161,12 @@
+@@ -4040,6 +4160,12 @@
  		    (wan_mask & BIT(zx279133_pon_hw_port(eth))))
  			n += sysfs_emit_at(buf, n, "%s ",
  					   pon ? pon->name : "pon");
@@ -2191,7 +2191,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
  		if (eth->ndev && (wan_mask & BIT(eth->primary_hw_port)))
  			n += sysfs_emit_at(buf, n, "%s ", eth->ndev->name);
  		for (i = 0; i < ARRAY_SIZE(eth->phys_ports); i++) {
-@@ -4095,6 +4221,14 @@
+@@ -4094,6 +4220,14 @@
  		struct net_device *base_dev = NULL;
  		u8 hw_port = 0;
  

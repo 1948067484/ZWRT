@@ -1401,7 +1401,7 @@ Boards without these DT properties see zero behavioral or ERAM/PPU change.
  		}
  	}
  	for (attempted = 0; attempted < count;) {
-@@ -2847,7 +2856,8 @@
+@@ -2844,7 +2853,8 @@
  		   hw_port < ARRAY_SIZE(snap.lan_subif_idx) &&
  		   !snap.lan_subif_idx[hw_port] &&
  		   (snap.lan_port_mask & BIT(hw_port))) {
@@ -1411,7 +1411,7 @@ Boards without these DT properties see zero behavioral or ERAM/PPU change.
  		*br_bit = (u8)BIT(match_k);
  		ok = true;
  	} else if (is_vlan_dev(dev)) {
-@@ -2861,7 +2871,9 @@
+@@ -2858,7 +2868,9 @@
  		    hw_port < ARRAY_SIZE(snap.lan_subif_idx) &&
  		    (snap.lan_tag_mask & BIT(hw_port)) &&
  		    snap.lan_subif_idx[hw_port] == port_ifindex) {
@@ -1422,7 +1422,7 @@ Boards without these DT properties see zero behavioral or ERAM/PPU change.
  			*br_bit = (u8)BIT(match_k);
  			ok = true;
  		}
-@@ -3234,11 +3246,8 @@
+@@ -3233,11 +3245,8 @@
  
  struct zte_nppt_vlan *zte_nppt_vlan_get(struct zte_nppt *np, u16 vid)
  {
@@ -1436,7 +1436,7 @@ Boards without these DT properties see zero behavioral or ERAM/PPU change.
  	struct zte_nppt_vlan *v;
  	int ret = zte_nppt_native_ready(np);
  
-@@ -3260,6 +3269,7 @@
+@@ -3259,6 +3268,7 @@
  	if (!v)
  		return ERR_PTR(-ENOMEM);
  	v->vid = vid;

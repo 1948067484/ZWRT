@@ -1556,3 +1556,33 @@ msgstr "光功率偏移："
 
 msgid "raw"
 msgstr "原始"
+
+msgid "DISABLED"
+msgstr "已关闭"
+
+msgid "UNKNOWN"
+msgstr "未知"
+
+msgid "SerDes Disabled"
+msgstr "SerDes 已关闭"
+
+msgid "Initializing"
+msgstr "初始化中"
+
+msgid "DDM: N/A"
+msgstr "光功率：无有效数据"
+
+msgid "BOSA calibration is in progress; optical DDM telemetry is temporarily unavailable (N/A)."
+msgstr "BOSA 校准进行中，光功率 DDM 数据暂不可用（N/A）。"
+
+msgid "PON is disabled and BOSA is not calibrated; no valid optical power data (N/A)."
+msgstr "PON 已关闭且 BOSA 未校准，无有效光功率数据（N/A）。"
+
+msgid "PON is disabled; optical DDM monitoring is paused (N/A)."
+msgstr "PON 已关闭，实时光功率 DDM 采集已暂停（N/A）。"
+
+msgid "BOSA is not calibrated; raw A2h registers are withheld until calibration succeeds (N/A)."
+msgstr "BOSA 尚未完成校准，校准成功前不显示原始 A2h 寄存器读数（N/A）。"
+
+msgid "Optical DDM telemetry is currently unavailable (N/A)."
+msgstr "光功率 DDM 数据当前不可用（N/A）。"

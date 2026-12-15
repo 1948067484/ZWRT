@@ -454,7 +454,7 @@ routing, and indirect flowtable / WAN vport ownership.
  			*gemport = ZX279133_ZX201_UNI_PORT;
  		/* All direct Ethernet WAN ports egress via SSCH (8 queues) */
  		if (role == ZX279133_FLOW_PORT_WAN && pon_tcont)
-@@ -2971,7 +2976,9 @@
+@@ -2968,7 +2973,9 @@
  		   hw_port < ARRAY_SIZE(snap.lan_subif_idx) &&
  		   !snap.lan_subif_idx[hw_port] &&
  		   (snap.lan_port_mask & BIT(hw_port))) {
@@ -465,7 +465,7 @@ routing, and indirect flowtable / WAN vport ownership.
  			    ZX279133_ZX201_UNI_PORT : hw_port;
  		*br_bit = (u8)BIT(match_k);
  		ok = true;
-@@ -2987,7 +2994,8 @@
+@@ -2984,7 +2991,8 @@
  		    (snap.lan_tag_mask & BIT(hw_port)) &&
  		    snap.lan_subif_idx[hw_port] == port_ifindex) {
  			*npu_port = (eth->zx201_tagging &&
@@ -475,7 +475,7 @@ routing, and indirect flowtable / WAN vport ownership.
  				    ZX279133_ZX201_UNI_PORT : hw_port;
  			*br_bit = (u8)BIT(match_k);
  			ok = true;
-@@ -3648,10 +3656,14 @@
+@@ -3647,10 +3655,14 @@
  			if (eth->ndev &&
  			    (wan_mask & BIT(eth->primary_hw_port)) &&
  			    ((pass == 0) == (eth->primary_hw_port == active_wan)) &&
@@ -492,7 +492,7 @@ routing, and indirect flowtable / WAN vport ownership.
  			for (i = 0; i < ARRAY_SIZE(eth->phys_ports); i++) {
  				ndev = eth->phys_ports[i].ndev;
  				if (ndev &&
-@@ -4178,8 +4190,13 @@
+@@ -4177,8 +4189,13 @@
  		    !netif_is_bridge_port(ndev))
  			n += sysfs_emit_at(buf, n, "%s ", ndev->name);
  		rcu_read_unlock();
