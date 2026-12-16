@@ -36,6 +36,8 @@ jobs:
     env:
       EXTRA: ${{ github.event.inputs.extra_config }}
       RELEASE_TAG: ${{ (github.event_name == 'push' && github.ref_name) || (github.event.inputs.release_tag != '' && github.event.inputs.release_tag) || format('g7615av5-{0}-{1}', github.run_number, github.run_attempt) }}
+      # ccache 默认上限 5G，加上 dl 缓存会顶到 GitHub 10G 仓库配额；限到 2G
+      CCACHE_MAXSIZE: 2G
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
@@ -112,6 +114,9 @@ jobs:
             echo "CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615av5=y"
             echo "CONFIG_TARGET_ROOTFS_SQUASHFS=y"
             echo "CONFIG_TARGET_ROOTFS_INITRAMFS=y"
+            # CONFIG_CCACHE 的提示依赖 DEVEL（config/Config-devel.in: bool "Use ccache" if DEVEL），
+            # 不设 DEVEL 时 make defconfig 会把它清掉，.ccache 目录根本不会生成
+            echo "CONFIG_DEVEL=y"
             echo "CONFIG_CCACHE=y"
             echo "CONFIG_DRIVER_11AC_SUPPORT=y"
             echo "CONFIG_DRIVER_11AX_SUPPORT=y"
