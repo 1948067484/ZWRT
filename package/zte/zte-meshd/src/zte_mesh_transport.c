@@ -1782,6 +1782,7 @@ enum {
 	IACT_OPCLASS,
 	IACT_BAND,
 	IACT_CH,
+	IACT_BW,
 	IACT_TXP,
 	IACT_MLO,
 	IACT_JOINED,
@@ -1800,6 +1801,7 @@ static const struct blobmsg_policy iact_pol[__IACT_MAX] = {
 	[IACT_OPCLASS]      = { .name = "opclass",      .type = BLOBMSG_TYPE_INT32 },
 	[IACT_BAND]         = { .name = "band",         .type = BLOBMSG_TYPE_INT32 },
 	[IACT_CH]           = { .name = "channel",      .type = BLOBMSG_TYPE_INT32 },
+	[IACT_BW]           = { .name = "bandwidth",    .type = BLOBMSG_TYPE_INT32 },
 	[IACT_TXP]          = { .name = "txpower",      .type = BLOBMSG_TYPE_INT32 },
 	[IACT_MLO]          = { .name = "mlo",          .type = BLOBMSG_TYPE_BOOL },
 	[IACT_JOINED]       = { .name = "joined",       .type = BLOBMSG_TYPE_BOOL },
@@ -1914,6 +1916,11 @@ static int net_i1905_action(struct ubus_context *ctx, struct ubus_object *obj,
 			uint8_t band = tb[IACT_BAND] ? (uint8_t)blobmsg_get_u32(tb[IACT_BAND]) : 0U;
 			uint8_t lv = tb[IACT_TXP] ? (uint8_t)blobmsg_get_u32(tb[IACT_TXP]) : 0U;
 			rc = i1905_send_tplink_txpower(&g_i1905, dmac, band, lv);
+		} else if (strcmp(cmd, "tp_radio_cfg") == 0) {
+			uint8_t band = tb[IACT_BAND] ? (uint8_t)blobmsg_get_u32(tb[IACT_BAND]) : 0U;
+			int ch = tb[IACT_CH] ? (int)(int32_t)blobmsg_get_u32(tb[IACT_CH]) : -1;
+			int bw = tb[IACT_BW] ? (int)(int32_t)blobmsg_get_u32(tb[IACT_BW]) : -1;
+			rc = i1905_send_tplink_radio_cfg(&g_i1905, dmac, band, ch, bw);
 		} else if (strcmp(cmd, "tp_wifi_sync") == 0) {
 			rc = i1905_send_tplink_wireless_config(&g_i1905, dmac);
 		} else if (strcmp(cmd, "tp_reboot") == 0) {

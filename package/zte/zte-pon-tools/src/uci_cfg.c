@@ -2290,6 +2290,13 @@ static void apply_common_pon_opt(struct zte_uci_cfg *cfg, const char *key,
 
 		if (gp >= 1UL && gp <= 8UL)
 			cfg->ge_ports = (uint8_t)gp;
+	} else if (!strcmp(key, "mcast_gem") && *val && !only_if_empty) {
+		if (!strcasecmp(val, "on"))
+			cfg->mcast_gem = ZTE_MCAST_GEM_ON;
+		else if (!strcasecmp(val, "off"))
+			cfg->mcast_gem = ZTE_MCAST_GEM_OFF;
+		else if (!strcasecmp(val, "auto"))
+			cfg->mcast_gem = ZTE_MCAST_GEM_AUTO;
 	}
 }
 
@@ -2608,6 +2615,7 @@ int zte_load_uci_cfg(const char *pon_cfg_path, const char *legacy_zte_cfg_path,
 	out->ctc_oui[1] = 0x11;
 	out->ctc_oui[2] = 0x11;
 	out->ge_ports = 4;
+	out->mcast_gem = ZTE_MCAST_GEM_AUTO;
 	if (detect_pon_netdev(detected_dev, sizeof(detected_dev)))
 		snprintf(out->netdev, sizeof(out->netdev), "%s", detected_dev);
 	else

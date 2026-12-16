@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 'use strict';
 
-import { readfile, writefile, access, glob, rename, unlink, basename, mkdir, open } from 'fs';
+import { readfile, writefile, access, glob, rename, unlink, basename, mkdir, open, stat, chmod, popen } from 'fs';
 import { cursor } from 'uci';
 import { connect } from 'ubus';
 import * as uloop from 'uloop';
@@ -26,6 +26,10 @@ const LED_SNAP_CACHE = '/tmp/zte-mesh-led-snapshot.json';
 const LED_MUTE_FLAG = '/var/run/zte-leds-muted';
 const SR1010_NETLED_PID = '/var/run/sr1010-netled.pid';
 const SURVEY_JSON_PATH = '/tmp/zte-mesh-survey.json';
+const FW_UPLOAD_PATH = '/tmp/zte_mesh_fw_upload.bin';
+const FW_STATE_PATH = '/tmp/zte_mesh_upgrade_state.json';
+const FW_PASS_TMP = '/tmp/zte_mesh_fw_pass.tmp';
+const FW_HELPER_BIN = '/usr/libexec/zte-mesh/zte-mesh-upgrade';
 
 /* Monotonic seconds via /proc/uptime (immune to RTC-less NTP steps) */
 function mono_time() {
@@ -280,6 +284,7 @@ const state = {
 	roam_tx_gate: {},
 	i1905_radio_pushed: {},
 	i1905_prev_pwr_ov: {},
+	i1905_prev_radio_ov: {},
 	i1905_blocked_macs: {},
 	tp_json_cache: {},
 	port_max_spd: {},
@@ -3231,7 +3236,8 @@ function build_self_report() {
 			radio_cfg: (state.role != 'master'),
 			ports: length(local_ports) > 0,
 			steer: (state.role != 'master'),
-			kick: true
+			kick: true,
+			firmware_upgrade: true
 		},
 		tx_status: state.tx_status,
 		cfg_ver: state.acked_cfg_ver,
@@ -3263,6 +3269,23 @@ function aggregate_cluster_rrm(self_rep) {
 	return list;
 }
 
+function htmode_to_tp_bw(ht) {
+	const s = trim('' + (ht || ''));
+	if (!length(s))
+		return -1;
+	if (lc(s) == 'auto')
+		return 0;
+	if (match(s, /20$/))
+		return 1;
+	if (match(s, /40$/))
+		return 2;
+	if (match(s, /80$/))
+		return 3;
+	if (match(s, /160$/))
+		return 5;
+	return -1;
+}
+
 /* Push Policy, Channel/TxPower, MAC ACL & MLO to 1905 nodes */
 function sync_i1905_child_overrides(force, only_nid) {
 	if (state.role != 'controller' && state.role != 'master')
@@ -3289,9 +3312,9 @@ function sync_i1905_child_overrides(force, only_nid) {
 			continue;
 
 		const ov = state.cfg.overrides[nid] || {};
-		const sig = sprintf('%s|%s|%s|%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%s|%J',
-			ov.band_2g_channel || '', ov.band_2g_txpower || '', ov.band_2g_power_level || '',
-			ov.band_5g_channel || '', ov.band_5g_txpower || '', ov.band_5g_power_level || '',
+		const sig = sprintf('%s|%s|%s|%s|%s|%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%s|%J',
+			ov.band_2g_channel || '', ov.band_2g_htmode || '', ov.band_2g_txpower || '', ov.band_2g_power_level || '',
+			ov.band_5g_channel || '', ov.band_5g_htmode || '', ov.band_5g_txpower || '', ov.band_5g_power_level || '',
 			state.cfg.mlo_enable ? 1 : 0,
 			state.cfg.ieee80211k ? 1 : 0, state.cfg.ieee80211v ? 1 : 0,
 			state.cfg.band_steer ? 1 : 0,
@@ -3313,9 +3336,12 @@ function sync_i1905_child_overrides(force, only_nid) {
 
 		if (!state.i1905_prev_pwr_ov[nid])
 			state.i1905_prev_pwr_ov[nid] = {};
+		if (!state.i1905_prev_radio_ov[nid])
+			state.i1905_prev_radio_ov[nid] = {};
 		for (let b_info in [ { idx: 0, k: 'band_2g' }, { idx: 1, k: 'band_5g' } ]) {
 			const ch_raw = '' + (ov[`${b_info.k}_channel`] || '');
 			const ch = (ch_raw != '' && ch_raw != 'auto') ? +ch_raw : 0;
+			const ht_raw = trim('' + (ov[`${b_info.k}_htmode`] || ''));
 			const pwr_num = +(ov[`${b_info.k}_txpower`] || 0);
 			const pl = lc(trim('' + (ov[`${b_info.k}_power_level`] || '')));
 			const had_prev_pwr = !!state.i1905_prev_pwr_ov[nid][b_info.k];
@@ -3341,6 +3367,35 @@ function sync_i1905_child_overrides(force, only_nid) {
 						txpower: 0
 					});
 					delete state.i1905_prev_pwr_ov[nid][b_info.k];
+				}
+				const prev_r = state.i1905_prev_radio_ov[nid][b_info.k] || {};
+				let tp_ch = -1;
+				if (ch_raw == 'auto')
+					tp_ch = 0;
+				else if (ch > 0)
+					tp_ch = ch;
+				else if (prev_r.ch)
+					tp_ch = 0;
+				let tp_bw = htmode_to_tp_bw(ht_raw);
+				if (tp_bw < 0 && prev_r.bw)
+					tp_bw = 0;
+				if (tp_ch >= 0 || tp_bw >= 0) {
+					bus_call('zte.mesh.net', 'i1905_action', {
+						cmd: 'tp_radio_cfg',
+						dst_mac: p.al_mac,
+						band: b_info.idx,
+						channel: tp_ch,
+						bandwidth: tp_bw
+					});
+					const next_r = {};
+					if (ch > 0)
+						next_r.ch = true;
+					if (length(ht_raw) > 0 && lc(ht_raw) != 'auto')
+						next_r.bw = true;
+					if (next_r.ch || next_r.bw)
+						state.i1905_prev_radio_ov[nid][b_info.k] = next_r;
+					else
+						delete state.i1905_prev_radio_ov[nid][b_info.k];
 				}
 				if (ch > 0) {
 					bus_call('zte.mesh.net', 'i1905_action', {
@@ -4084,8 +4139,11 @@ function assemble_topology_snapshot() {
 			radio_cfg: true,
 			ports: length(peer.ports) > 0,
 			steer: true,
-			kick: true
+			kick: true,
+			firmware_upgrade: (peer.online !== false && length(peer.ip || '') > 0)
 		};
+		if (peer.capabilities.firmware_upgrade == null)
+			peer.capabilities.firmware_upgrade = (peer.online !== false && length(peer.ip || '') > 0);
 		/* Create a working shallow copy of peer wireless + non-uplink wired clients */
 		const merged_clis = [];
 		const p_seen = {};
@@ -4561,7 +4619,8 @@ function assemble_topology_snapshot() {
 						radio_cfg: true,
 						ports: length(node_ports) > 0,
 						steer: true,
-						kick: true
+						kick: true,
+						firmware_upgrade: !!(is_tplink && is_online && length(resolved_ip) > 0)
 					},
 					wsc_stage: +(p.wsc_stage || 0),
 					tx_status: (p.wsc_provisioned || p.tp_pw_ready) ? 'synced' : (is_online ? 'discovered' : 'offline'),
@@ -4574,8 +4633,10 @@ function assemble_topology_snapshot() {
 							power_level: tp_info?.radio_power_key?.['2g'] || ov.band_2g_power_level || '',
 							txpower_label: (live_pwr['2g'] || (!p.is_tplink_ez && +(ov.band_2g_txpower || 0))) ? '' : (tp_info?.radio_power?.['2g'] || tp_power_level_label(ov.band_2g_power_level) || '自动功率'),
 							chan_util_pct: chan_util['2g'] || 0, disabled: false,
-							supported_channels: [ 'auto', '1', '6', '11' ],
-							supported_htmodes: [ 'HE40', 'HT40', 'HE20' ]
+							supported_channels: [ 'auto', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13' ],
+							supported_htmodes: p.is_tplink_ez ?
+								[ 'auto', 'HE40', 'HE20' ] :
+								[ 'HE40', 'HT40', 'HE20', 'HT20' ]
 						},
 						{
 							section: 'radio5g', driver: proto_tag, band: '5g', subband: '5g',
@@ -4585,8 +4646,12 @@ function assemble_topology_snapshot() {
 							power_level: tp_info?.radio_power_key?.['5g'] || ov.band_5g_power_level || '',
 							txpower_label: (live_pwr['5g'] || (!p.is_tplink_ez && +(ov.band_5g_txpower || 0))) ? '' : (tp_info?.radio_power?.['5g'] || tp_power_level_label(ov.band_5g_power_level) || '自动功率'),
 							chan_util_pct: chan_util['5g'] || 0, disabled: false,
-							supported_channels: [ 'auto', '36', '44', '48', '52', '149', '157' ],
-							supported_htmodes: ((live_gen['5g'] || 0) >= 7) ? [ 'EHT160', 'HE160', 'HE80' ] : [ 'HE160', 'HE80' ]
+							supported_channels: p.is_tplink_ez ?
+								[ 'auto', '36', '40', '44', '48', '52', '56', '60', '64', '149', '153', '157', '161', '165' ] :
+								[ 'auto', '36', '40', '44', '48', '52', '56', '60', '64', '100', '104', '108', '112', '116', '120', '124', '128', '132', '136', '140', '144', '149', '153', '157', '161', '165' ],
+							supported_htmodes: p.is_tplink_ez ?
+								(((live_gen['5g'] || 0) >= 7) ? [ 'auto', 'EHT160', 'HE160', 'HE80', 'HE40', 'HE20' ] : [ 'auto', 'HE160', 'HE80', 'HE40', 'HE20' ]) :
+								(((live_gen['5g'] || 0) >= 7) ? [ 'EHT160', 'HE160', 'HE80', 'HE40', 'HE20' ] : [ 'HE160', 'HE80', 'HE40', 'HE20' ])
 						}
 					] : [],
 					clients: clis
@@ -5967,8 +6032,26 @@ const ubus_methods = {
 					if (!do_persist)
 						state.remote_led_muted = true;
 					set_panel_leds(false, do_persist);
-				} else if (pkt.cmd == 'locate')
+				} else if (pkt.cmd == 'locate') {
 					locate_panel_leds(5);
+				} else if (pkt.cmd == 'sysupgrade') {
+					const u = trim('' + (pkt.url || ''));
+					const s256 = lc(trim('' + (pkt.sha256 || '')));
+					const keep = (pkt.keep_cfg !== false);
+					if (match(u, /^http:\/\/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:17619\/fw\/[0-9a-f]{16,64}$/) &&
+					    match(s256, /^[0-9a-f]{64}$/)) {
+						const flag = keep ? '' : '-n';
+						const sh = sprintf(
+							"(rm -f /tmp/zte_mesh_agent_fw.bin && " +
+							"(wget -q -T 60 -O /tmp/zte_mesh_agent_fw.bin '%s' || curl -fsS --max-time 60 -o /tmp/zte_mesh_agent_fw.bin '%s') && " +
+							"got=$(sha256sum /tmp/zte_mesh_agent_fw.bin | awk '{print $1}') && " +
+							"[ \"$got\" = '%s' ] && sysupgrade -T /tmp/zte_mesh_agent_fw.bin >/dev/null 2>&1 && " +
+							"sleep 2 && sysupgrade %s /tmp/zte_mesh_agent_fw.bin; " +
+							"rm -f /tmp/zte_mesh_agent_fw.bin) >/dev/null 2>&1 &",
+							u, u, s256, flag);
+						system(sh);
+					}
+				}
 			} else if (pkt.type == 'client_cmd' && (!pkt.target || pkt.target == state.node_id)) {
 				const cm = lc('' + (pkt.mac || ''));
 				if (is_valid_mac_colon(cm)) {
@@ -6114,6 +6197,7 @@ const ubus_methods = {
 					delete state.cfg.enrolled[t];
 				delete state.i1905_radio_pushed[t];
 				delete state.i1905_prev_pwr_ov[t];
+				delete state.i1905_prev_radio_ov[t];
 				delete state.i1905_blocked_macs[t];
 				delete state.tp_json_cache[t];
 				if (state.peer_port_cache && length(old_mac))
@@ -6216,6 +6300,186 @@ const ubus_methods = {
 				return { ok: false, error: '该子路由协议暂不支持远程灯光或重启控制' };
 			}
 			return { ok: false, error: '未找到目标节点' };
+		}
+	},
+
+	upgrade_status: {
+		args: {},
+		call: function() {
+			const raw = readfile(FW_STATE_PATH);
+			if (!raw || !length(trim(raw)))
+				return { ok: true, active: false, stage: 'idle', progress: 0 };
+			let st = null;
+			try { st = json(raw); } catch (e) { st = null; }
+			if (type(st) != 'object')
+				return { ok: true, active: false, stage: 'idle', progress: 0 };
+			if (st.active && (time() - +(st.ts || 0)) > 180) {
+				st.active = false;
+				st.stage = 'error';
+				st.error = '升级任务超时未响应';
+			}
+			return { ok: true, ...st };
+		}
+	},
+
+	node_upgrade: {
+		args: { target: '', keep_cfg: true, password: '', dry_run: false },
+		call: function(req) {
+			const t = lc(replace('' + (req.args?.target ?? ''), /[^0-9a-zA-Z_-]/g, ''));
+			const keep_cfg = (req.args?.keep_cfg !== false);
+			const pwd = '' + (req.args?.password ?? '');
+			const dry_run = !!req.args?.dry_run;
+			if (!length(t) || length(t) > 48)
+				return { ok: false, error: '目标节点 ID 无效' };
+
+			/* Guard against concurrent upgrades */
+			const prev_raw = readfile(FW_STATE_PATH);
+			if (prev_raw) {
+				let prev = null;
+				try { prev = json(prev_raw); } catch (e) { prev = null; }
+				if (prev?.active && (time() - +(prev.ts || 0)) < 150)
+					return { ok: false, error: '已有节点固件升级正在进行中，请等待完成' };
+			}
+
+			let fw_size = 0;
+			if (!dry_run) {
+				const fst = stat(FW_UPLOAD_PATH);
+				if (!fst || fst.type != 'file')
+					return { ok: false, error: '未检测到已上传的固件文件，请先上传固件' };
+				fw_size = +(fst.size || 0);
+				if (fw_size < 65536 || fw_size > 100663296) {
+					unlink(FW_UPLOAD_PATH);
+					return { ok: false, error: '固件文件大小异常（需在 64 KB ~ 96 MB 之间）' };
+				}
+			}
+
+			/* Case 1: Local Master / Controller self-upgrade */
+			if (t == state.node_id) {
+				if (dry_run) {
+					return { ok: true, stage: 'done', proto: 'zwrt', message: '本机 sysupgrade 升级接口就绪（未刷写）' };
+				}
+				const p = popen('sysupgrade -T ' + FW_UPLOAD_PATH + ' 2>&1', 'r');
+				const out = p ? trim('' + (p.read('all') || '')) : '';
+				const rc = p ? p.close() : 1;
+				if (rc != 0) {
+					unlink(FW_UPLOAD_PATH);
+					return { ok: false, error: '固件校验失败: ' + (length(out) ? substr(out, 0, 180) : '非法的 OpenWrt/ZWRT 升级包') };
+				}
+				writefile(FW_STATE_PATH, sprintf('%J\n', {
+					node_id: t, proto: 'zwrt', stage: 'flashing', active: false, ok: true,
+					progress: 100, sent_bytes: fw_size, total_bytes: fw_size, wait_time: 120,
+					message: '主路由固件校验通过，即将开始写入并重启（约 120 秒），请勿断电',
+					error: '', ts: time()
+				}));
+				const flag = keep_cfg ? '' : '-n';
+				system(sprintf('(sleep 2; sysupgrade %s %s) >/dev/null 2>&1 &', flag, FW_UPLOAD_PATH));
+				return { ok: true, stage: 'flashing', wait_time: 120, message: '主路由固件校验通过，正在刷写并重启' };
+			}
+
+			/* Case 2: ZWRT Agent peer upgrade via ephemeral local HTTP pull */
+			const peer = state.peers[t];
+			if (peer) {
+				if (peer.online === false || !length(peer.ip || '') || peer.ip == '0.0.0.0') {
+					if (!dry_run) unlink(FW_UPLOAD_PATH);
+					return { ok: false, error: '目标 ZWRT 子节点离线或缺少局域网 IP' };
+				}
+				if (dry_run)
+					return { ok: true, stage: 'done', proto: 'zwrt', message: sprintf('ZWRT 子节点 %s (%s) 升级通道就绪（未刷写）', t, peer.ip) };
+				if (!access(FW_HELPER_BIN)) {
+					unlink(FW_UPLOAD_PATH);
+					return { ok: false, error: '缺少升级辅助组件 zte-mesh-upgrade' };
+				}
+				const local_ip = trim('' + (state.controller_ip || state.ip || ''));
+				if (!match(local_ip, /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/)) {
+					unlink(FW_UPLOAD_PATH);
+					return { ok: false, error: '无法确定主路由局域网 IP，无法下发固件' };
+				}
+				const sp = popen('sha256sum ' + FW_UPLOAD_PATH + " | awk '{print $1}'", 'r');
+				const sha256 = sp ? lc(trim('' + (sp.read('all') || ''))) : '';
+				if (sp) sp.close();
+				if (!match(sha256, /^[0-9a-f]{64}$/)) {
+					unlink(FW_UPLOAD_PATH);
+					return { ok: false, error: '计算固件 SHA256 失败' };
+				}
+				const tok = substr(sha256, 0, 24) + sprintf('%08x', time() & 0xffffffff);
+				system(sprintf('%s serve %s 17619 %s %s 90 >/dev/null 2>&1 &',
+					FW_HELPER_BIN, local_ip, tok, FW_UPLOAD_PATH));
+				const url = sprintf('http://%s:17619/fw/%s', local_ip, tok);
+				const send_res = bus_call('zte.mesh.net', 'send', {
+					dst_ip: peer.ip,
+					also_l2: false,
+					payload: sprintf('%J', {
+						type: 'node_cmd', target: t, cmd: 'sysupgrade',
+						url: url, sha256: sha256, keep_cfg: keep_cfg
+					})
+				});
+				if (!send_res?.ok) {
+					return { ok: false, error: '向 ZWRT 子节点下发升级指令失败' };
+				}
+				writefile(FW_STATE_PATH, sprintf('%J\n', {
+					node_id: t, proto: 'zwrt', stage: 'flashing', active: false, ok: true,
+					progress: 100, sent_bytes: fw_size, total_bytes: fw_size, wait_time: 150,
+					message: '已通知 ZWRT 子节点拉取并校验固件，预计约 150 秒后重启上线',
+					error: '', ts: time()
+				}));
+				return { ok: true, stage: 'flashing', wait_time: 150, message: '已向 ZWRT 子节点下发升级任务' };
+			}
+
+			/* Case 3: TP-Link EasyMesh RE local HTTP/80 streaming upgrade */
+			const snap = assemble_topology_snapshot();
+			let target_node = null;
+			for (let n in (snap?.nodes || [])) {
+				if (lc('' + (n.node_id || '')) == t) {
+					target_node = n;
+					break;
+				}
+			}
+			if (!target_node) {
+				if (!dry_run) unlink(FW_UPLOAD_PATH);
+				return { ok: false, error: '未找到目标节点' };
+			}
+			const is_tp = (target_node.proto == 'tplink-easymesh' || target_node.vendor == 'TP-Link');
+			const target_ip = trim('' + (target_node.ip || ''));
+			if (!is_tp) {
+				if (!dry_run) unlink(FW_UPLOAD_PATH);
+				return { ok: false, error: '该节点协议暂不支持统一固件升级' };
+			}
+			if (!match(target_ip, /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/)) {
+				if (!dry_run) unlink(FW_UPLOAD_PATH);
+				return { ok: false, error: '未解析到 TP-Link 节点的局域网 IP 地址，请确认节点在线' };
+			}
+			if (!access(FW_HELPER_BIN)) {
+				if (!dry_run) unlink(FW_UPLOAD_PATH);
+				return { ok: false, error: '缺少升级辅助组件 zte-mesh-upgrade' };
+			}
+
+			let pass_arg = '';
+			unlink(FW_PASS_TMP);
+			if (length(pwd) > 0) {
+				writefile(FW_PASS_TMP, pwd);
+				chmod(FW_PASS_TMP, 0600);
+				pass_arg = ' ' + FW_PASS_TMP;
+			}
+
+			if (dry_run) {
+				const rc = system(sprintf('%s tp-check %s %s %s%s >/dev/null 2>&1',
+					FW_HELPER_BIN, t, target_ip, FW_STATE_PATH, pass_arg));
+				const st_raw = readfile(FW_STATE_PATH);
+				let st = null;
+				try { st = st_raw ? json(st_raw) : null; } catch (e) { st = null; }
+				return (rc == 0 && st?.ok) ?
+					{ ok: true, ...st } :
+					{ ok: false, error: st?.error || 'TP-Link 节点升级通道探针失败', ...(st || {}) };
+			}
+
+			writefile(FW_STATE_PATH, sprintf('%J\n', {
+				node_id: t, proto: 'tplink-easymesh', stage: 'auth', active: true, ok: false,
+				progress: 2, sent_bytes: 0, total_bytes: fw_size, wait_time: 0,
+				message: '正在启动 TP-Link 节点固件推送任务...', error: '', ts: time()
+			}));
+			system(sprintf('%s tp %s %s %s %s%s >/dev/null 2>&1 &',
+				FW_HELPER_BIN, t, target_ip, FW_UPLOAD_PATH, FW_STATE_PATH, pass_arg));
+			return { ok: true, active: true, stage: 'auth', message: '已开始向 TP-Link 节点推送固件' };
 		}
 	},
 

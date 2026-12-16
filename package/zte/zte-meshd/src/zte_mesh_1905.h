@@ -620,6 +620,8 @@ int i1905_send_zte_mlo_sync(struct i1905_ctx *ctx, const uint8_t dst_al_mac[6], 
 int i1905_send_tplink_led(struct i1905_ctx *ctx, const uint8_t dst_al_mac[6], bool on);
 int i1905_send_tplink_txpower(struct i1905_ctx *ctx, const uint8_t dst_al_mac[6],
 			      uint8_t band, uint8_t level);
+int i1905_send_tplink_radio_cfg(struct i1905_ctx *ctx, const uint8_t dst_al_mac[6],
+				uint8_t band, int channel, int bw_code);
 int i1905_send_tplink_wireless_config(struct i1905_ctx *ctx, const uint8_t dst_al_mac[6]);
 int i1905_send_tplink_reboot(struct i1905_ctx *ctx, const uint8_t dst_al_mac[6]);
 int i1905_forget_peer(struct i1905_ctx *ctx, const uint8_t al_mac[6]);

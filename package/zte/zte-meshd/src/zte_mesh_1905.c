@@ -3963,6 +3963,56 @@ int i1905_send_tplink_txpower(struct i1905_ctx *ctx, const uint8_t dst_al_mac[6]
 	return 0;
 }
 
+int i1905_send_tplink_radio_cfg(struct i1905_ctx *ctx, const uint8_t dst_al_mac[6],
+				uint8_t band, int channel, int bw_code)
+{
+	struct i1905_peer *peer = NULL;
+	const char *bname;
+	char rid[16], fields[96], json[192];
+	size_t foff = 0;
+
+	if (!ctx || !dst_al_mac || band > 1U)
+		return -EINVAL;
+	if (channel < -1 || channel > 196 || bw_code < -1 || bw_code > 5)
+		return -EINVAL;
+	if (channel < 0 && bw_code < 0)
+		return 0;
+
+	for (unsigned int i = 0; i < I1905_MAX_PEERS; i++) {
+		if (ctx->peers[i].used && memcmp(ctx->peers[i].al_mac, dst_al_mac, 6) == 0) {
+			peer = &ctx->peers[i];
+			break;
+		}
+	}
+	if (!peer || !peer->is_tplink_ez || !peer->tp_pw_ready)
+		return -ENOTCONN;
+
+	if (channel >= 0) {
+		int n = snprintf(fields + foff, sizeof(fields) - foff,
+				 "\"channel\":\"%d\"", channel);
+		if (n > 0 && (size_t)n < sizeof(fields) - foff)
+			foff += (size_t)n;
+	}
+	if (bw_code >= 0) {
+		int n = snprintf(fields + foff, sizeof(fields) - foff,
+				 "%s\"bandwidth\":\"%d\"",
+				 (foff > 0) ? "," : "", bw_code);
+		if (n > 0 && (size_t)n < sizeof(fields) - foff)
+			foff += (size_t)n;
+	}
+	if (foff == 0)
+		return 0;
+
+	bname = (band == 0U) ? "wlan_host_2g" : "wlan_host_5g";
+	snprintf(rid, sizeof(rid), "rcfg_%s", (band == 0U) ? "2g" : "5g");
+	snprintf(json, sizeof(json),
+		 "{\"method\":\"set\",\"wireless\":{\"%s\":{%s}}}",
+		 bname, fields);
+	tp_send_passthrough_ds(ctx, peer->rx_ifindex > 0 ? peer->rx_ifindex : ctx->default_ifindex,
+			       peer->src_mac, rid, json);
+	return 0;
+}
+
 int i1905_send_tplink_wireless_config(struct i1905_ctx *ctx, const uint8_t dst_al_mac[6])
 {
 	struct i1905_peer *peer = NULL;
@@ -5494,6 +5544,15 @@ static void tp_handle_vendor_sub(struct i1905_ctx *ctx, struct i1905_peer *peer,
 			} else {
 				emit_diag_event(ctx, now_mono, src_mac, rx_ifname,
 						"tp_txpower_err", "TP-Link wireless power set rejected");
+			}
+		} else if (strcmp(rid, "rcfg_2g") == 0 || strcmp(rid, "rcfg_5g") == 0) {
+			if (memmem(js, jlen, "\"error_code\":0", 14)) {
+				emit_diag_event(ctx, now_mono, src_mac, rx_ifname,
+						"tp_rcfg_ok", "TP-Link channel/bandwidth updated via TPDS 0x6A");
+				tp_send_wlan_get(ctx, rx_ifindex, peer);
+			} else {
+				emit_diag_event(ctx, now_mono, src_mac, rx_ifname,
+						"tp_rcfg_err", "TP-Link channel/bandwidth set rejected");
 			}
 		} else if (strcmp(rid, "sta_mapd") == 0 || strcmp(rid, "sta_mapd_2") == 0) {
 			if (strcmp(rid, "sta_mapd") == 0 &&

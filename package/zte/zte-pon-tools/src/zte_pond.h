@@ -272,6 +272,12 @@ enum zte_enh_psk_src {
 	ZTE_PSK_CUSTOM		= 2, /* 16-byte custom hex PSK */
 };
 
+enum zte_mcast_gem {
+	ZTE_MCAST_GEM_AUTO	= 0, /* apply a multicast GEM flow only when the host receives it */
+	ZTE_MCAST_GEM_ON	= 1, /* always apply it */
+	ZTE_MCAST_GEM_OFF	= 2, /* never apply it */
+};
+
 /* Unified UCI configuration (/etc/config/pon + legacy fallback) */
 struct zte_uci_cfg {
 	bool enabled;
@@ -317,6 +323,7 @@ struct zte_uci_cfg {
 	char epon_auth_mode[16];
 	uint8_t ctc_oui[3];
 	uint8_t ge_ports;
+	uint8_t mcast_gem; /* enum zte_mcast_gem */
 };
 
 const char *zte_get_net_cfg_path(void);
@@ -622,6 +629,8 @@ const char *zte_omci_action_name(uint8_t action);
 /* OMCI flow graph & JSON status (omci_flow.c) */
 bool zte_pon_vlan_subif_exists(const char *netdev, uint16_t vid);
 uint32_t zte_pon_scan_subif_hash(const char *netdev);
+bool zte_pon_mc_flow_in_use(const struct zte_pond_ctx *ctx,
+			    const struct zte_pon_flow *f);
 void zte_omci_resolve_flows(struct zte_pond_ctx *ctx);
 void zte_pond_format_status_json(const struct zte_pond_ctx *ctx,
 				 struct zte_strbuf *sb);

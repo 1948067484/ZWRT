@@ -57,8 +57,8 @@ function annotate_triband_5g(radios) {
 		const is_high = (ch_num >= 100) || (ch_num == 0 && k > 0);
 		r.subband = is_high ? '5gh' : '5gl';
 		r.supported_channels = is_high ?
-			[ 'auto', '149', '153', '157', '161', '165' ] :
-			[ 'auto', '36', '40', '44', '48', '52', '60', '64' ];
+			[ 'auto', '100', '104', '108', '112', '116', '120', '124', '128', '132', '136', '140', '144', '149', '153', '157', '161', '165' ] :
+			[ 'auto', '36', '40', '44', '48', '52', '56', '60', '64' ];
 	}
 	return radios;
 }
@@ -210,8 +210,8 @@ export default {
 					[ 'HE20', 'HE40', 'HE80', 'HE160', 'VHT80' ] :
 					[ 'HE20', 'HE40', 'HT20', 'HT40' ];
 				const chans = (band == '5g') ?
-					[ 'auto', '36', '40', '44', '48', '149', '153', '157', '161' ] :
-					[ 'auto', '1', '6', '11', '3', '9' ];
+					[ 'auto', '36', '40', '44', '48', '52', '56', '60', '64', '100', '104', '108', '112', '116', '120', '124', '128', '132', '136', '140', '144', '149', '153', '157', '161', '165' ] :
+					[ 'auto', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13' ];
 				push(radios, {
 					section: sec,
 					driver: 'mtwifi',
@@ -242,7 +242,7 @@ export default {
 				txpower: 20,
 				disabled: false,
 				supported_htmodes: [ 'HE20', 'HE40', 'HT40' ],
-				supported_channels: [ 'auto', '1', '6', '11' ],
+				supported_channels: [ 'auto', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13' ],
 				supports_80211s: false,
 				supports_wds: true,
 				prefer_wds_backhaul: true,
@@ -258,7 +258,7 @@ export default {
 				txpower: 20,
 				disabled: false,
 				supported_htmodes: [ 'HE40', 'HE80', 'HE160' ],
-				supported_channels: [ 'auto', '36', '44', '149', '157' ],
+				supported_channels: [ 'auto', '36', '40', '44', '48', '52', '56', '60', '64', '100', '104', '108', '112', '116', '120', '124', '128', '132', '136', '140', '144', '149', '153', '157', '161', '165' ],
 				supports_80211s: false,
 				supports_wds: true,
 				prefer_wds_backhaul: true,
