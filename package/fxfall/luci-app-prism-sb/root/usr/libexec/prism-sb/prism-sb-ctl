@@ -1175,13 +1175,13 @@ emit_prism_nft_file() {
 
 		if [ "$CFG_BYPASS_CN" = "1" ] && [ "$CFG_MODE" != "global" ] && [ -s "$CFG_STORAGE/cn_ipv4.txt" ]; then
 			printf '\tset cn_v4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\tauto-merge\n\t\telements = {\n'
-			awk '!/^[ \t]*(#|$)/ { gsub(/\r/, ""); printf "%s%s", n++ ? ", " : "\t\t\t", $1; if (n % 10 == 0) printf "\n\t\t\t" }' "$CFG_STORAGE/cn_ipv4.txt"
+			awk '!/^[ \t]*(#|$)/ { gsub(/\r/, ""); if (n == 0) printf "\t\t\t"; else if (n % 10 == 0) printf "\n\t\t\t"; printf "%s%s", n++ ? ", " : "", $1 }' "$CFG_STORAGE/cn_ipv4.txt"
 			printf '\n\t\t}\n\t}\n'
 		fi
 
 		if [ "$CFG_BYPASS_CN" = "1" ] && [ "$CFG_IPV6" = "1" ] && [ "$CFG_MODE" != "global" ] && [ -s "$CFG_STORAGE/cn_ipv6.txt" ]; then
 			printf '\tset cn_v6 {\n\t\ttype ipv6_addr\n\t\tflags interval\n\t\tauto-merge\n\t\telements = {\n'
-			awk '!/^[ \t]*(#|$)/ { gsub(/\r/, ""); printf "%s%s", n++ ? ", " : "\t\t\t", $1; if (n % 8 == 0) printf "\n\t\t\t" }' "$CFG_STORAGE/cn_ipv6.txt"
+			awk '!/^[ \t]*(#|$)/ { gsub(/\r/, ""); if (n == 0) printf "\t\t\t"; else if (n % 8 == 0) printf "\n\t\t\t"; printf "%s%s", n++ ? ", " : "", $1 }' "$CFG_STORAGE/cn_ipv6.txt"
 			printf '\n\t\t}\n\t}\n'
 		fi
 

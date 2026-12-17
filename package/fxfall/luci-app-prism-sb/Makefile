@@ -15,6 +15,7 @@ define Package/luci-app-prism-sb
   TITLE:=LuCI Prism SB (sing-box) routing controller
   DEPENDS:=+luci-base +rpcd +jshn +ucode +ucode-mod-fs +ucode-mod-uci \
 	+nftables-json +ip-full +ca-bundle +uclient-fetch +kmod-nft-core \
+	+kmod-nft-tproxy +kmod-nft-socket \
 	+TARGET_zte:kmod-npu-tun +!TARGET_zte:kmod-tun +sing-box-zte-core
   DEFAULT:=n
 endef
