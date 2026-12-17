@@ -237,7 +237,7 @@
 
 &pon_port {
 	txp-gpios = <&gpio2 2 GPIO_ACTIVE_LOW>;
-	opsd-gpios = <&gpio2 1 GPIO_ACTIVE_HIGH>;
+	opsd-gpios = <&gpio2 1 GPIO_ACTIVE_LOW>;
 };
 
 &spifc {

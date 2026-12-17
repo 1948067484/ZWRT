@@ -609,8 +609,8 @@ _run_probe_cmd() {
 iface_supports_arp() {
 	local iface="$1"
 	[ -d "/sys/class/net/$iface" ] || return 1
-	local flags
-	flags=$(cat "/sys/class/net/$iface/flags" 2>/dev/null || true)
+	local flags=""
+	IFS= read -r flags < "/sys/class/net/$iface/flags" 2>/dev/null || flags=""
 	[ -z "$flags" ] && return 0
 	if [ $((flags & 0x98)) -ne 0 ]; then
 		return 1
@@ -660,14 +660,18 @@ write_health_status() {
 	local paused="${2:-0}"
 	local bad="${3:-0}"
 	local good="${4:-0}"
-	mkdir -p /tmp/flowproxy
+	local now="${5:-}"
+	[ -n "$now" ] || now=$(date +%s)
+	[ -d /tmp/flowproxy ] || mkdir -p /tmp/flowproxy
 	printf '{"state":"%s","paused":%s,"failures":%s,"successes":%s,"checked_at":%s}\n' \
-		"$state" "$paused" "$bad" "$good" "$(date +%s)" > "${HEALTH_JSON_FILE}.next"
+		"$state" "$paused" "$bad" "$good" "$now" > "${HEALTH_JSON_FILE}.next"
 	mv -f "${HEALTH_JSON_FILE}.next" "$HEALTH_JSON_FILE"
 }
 
 compute_adblock_sig() {
 	{
+		printf 'urls=%s\n' "$(uci -q get "$UCI_CONFIG.global.adblock_urls" || true)"
+		printf 'resp=%s\n' "$(uci -q get "$UCI_CONFIG.global.adblock_response" || true)"
 		printf 'allow=%s\n' "$(uci -q get "$UCI_CONFIG.global.adblock_whitelist" || true)"
 		printf 'block=%s\n' "$(uci -q get "$UCI_CONFIG.global.adblock_custom_domains" || true)"
 		ls -ln /tmp/flowproxy/adblock-src/src_*.txt 2>/dev/null | awk '{print $5, $6, $7, $8, $9}'

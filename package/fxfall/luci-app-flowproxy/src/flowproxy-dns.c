@@ -125,6 +125,7 @@ struct udp_tx {
 	int                active;
 	int                up_fd;
 	int                is_direct;
+	int                ab_whitelisted;
 	uint16_t           client_txid;
 	uint16_t           up_txid;
 	uint16_t           qtype;
@@ -132,6 +133,7 @@ struct udp_tx {
 	struct sockaddr_in client_addr;
 	socklen_t          client_len;
 	char               qname[254];
+	size_t             qend;
 	size_t             qlen;
 	unsigned char      qbuf[UDP_BUF_SIZE];
 };
@@ -611,14 +613,32 @@ static void ab_telemetry_bump(struct ab_runtime *ab, int is_ab_hit, int is_direc
 		(void)__atomic_fetch_add(&ctrl->aaaa_filtered, 1ULL, __ATOMIC_RELAXED);
 }
 
-static int ab_check_domain(struct ab_runtime *ab, const struct config *c, const char *host)
+static void ab_telemetry_bump_cname_hit(struct ab_runtime *ab, const char *blocked_host)
+{
+	if (!ab || !ab->has_shm || !ab->shm.ctrl)
+		return;
+	struct fp_shm_ctrl *ctrl = ab->shm.ctrl;
+	if (__atomic_load_n(&ctrl->magic, __ATOMIC_RELAXED) != FP_SHM_CTRL_MAGIC)
+		return;
+
+	(void)__atomic_fetch_add(&ctrl->adblock_hits, 1ULL, __ATOMIC_RELAXED);
+	fp_shm_record_blocked(ctrl, blocked_host);
+}
+
+/*
+ * Returns:
+ *   1 = blocked
+ *   0 = not matched / disabled
+ *  -1 = explicitly whitelisted (skip CNAME cloaking block)
+ */
+static int ab_lookup_domain(struct ab_runtime *ab, const struct config *c, const char *host)
 {
 	if (!ab || !c->adblock_enabled)
 		return 0;
 	ab_runtime_sync_gen(ab);
 	if (ab->ab_map && ab->ab_size >= sizeof(struct fp_ab_header)) {
 		return fp_ab_lookup_view((const uint8_t *)ab->ab_map,
-					 ab->ab_size, host, NULL, 0) > 0;
+					 ab->ab_size, host, NULL, 0);
 	}
 	return 0;
 }
@@ -719,9 +739,65 @@ static size_t synth_nodata(const unsigned char *q, size_t qend, unsigned char *r
 	return qend;
 }
 
+static int ab_check_reply_cname(struct ab_runtime *ab, const struct config *c,
+				const unsigned char *b, size_t len, char blocked_out[254])
+{
+	if (!ab || !c->adblock_enabled || !ab->ab_map || ab->ab_size < sizeof(struct fp_ab_header))
+		return 0;
+	if (len < 12 || (b[3] & 15) != 0 || (b[2] & 2))
+		return 0;
+
+	size_t p = 12;
+	char name[254];
+	unsigned q = be16(b + 4), nr = be16(b + 6);
+	for (unsigned i = 0; i < q; i++) {
+		if (name_at(b, len, &p, name) != 0 || p + 4 > len)
+			return 0;
+		p += 4;
+	}
+	for (unsigned i = 0; i < nr; i++) {
+		if (name_at(b, len, &p, name) != 0 || p + 10 > len)
+			return 0;
+		uint16_t type = be16(b + p), cls = be16(b + p + 2), size = be16(b + p + 8);
+		if (p + 10 + size > len)
+			return 0;
+		if (type == 5U && cls == 1U && size > 0) {
+			size_t cp = p + 10;
+			char cname[254];
+			if (name_at(b, len, &cp, cname) == 0 && cname[0]) {
+				int res = fp_ab_lookup_view((const uint8_t *)ab->ab_map,
+							    ab->ab_size, cname, NULL, 0);
+				if (res > 0) {
+					if (blocked_out)
+						snprintf(blocked_out, 254, "%s", cname);
+					return 1;
+				}
+			}
+		}
+		p += 10 + size;
+	}
+	return 0;
+}
+
 static size_t synth_adblock_reply(const struct config *c, const unsigned char *q,
 				  size_t qend, uint16_t qtype, unsigned char *r, size_t rcap)
 {
+	/* RFC 2308 minimal SOA (60s negative cache TTL) for NXDOMAIN */
+	static const unsigned char nx_soa_rr[62] = {
+		0x00,                   /* NAME: root . */
+		0x00, 0x06,             /* TYPE: SOA */
+		0x00, 0x01,             /* CLASS: IN */
+		0x00, 0x00, 0x00, 0x3c, /* TTL: 60s */
+		0x00, 0x33,             /* RDLENGTH: 51 */
+		7, 'a','d','b','l','o','c','k', 7, 'i','n','v','a','l','i','d', 0, /* MNAME (17B) */
+		4, 'n','o','n','e', 7, 'i','n','v','a','l','i','d', 0,             /* RNAME (14B) */
+		0x00, 0x00, 0x00, 0x01, /* SERIAL: 1 */
+		0x00, 0x00, 0x00, 0x3c, /* REFRESH: 60 */
+		0x00, 0x00, 0x00, 0x3c, /* RETRY: 60 */
+		0x00, 0x00, 0x00, 0x3c, /* EXPIRE: 60 */
+		0x00, 0x00, 0x00, 0x3c  /* MINIMUM: 60 */
+	};
+
 	if (qend < 12 || qend > rcap)
 		return 0;
 
@@ -732,6 +808,11 @@ static size_t synth_adblock_reply(const struct config *c, const unsigned char *q
 		r[4] = 0;
 		r[5] = 1;
 		memset(r + 6, 0, 6);
+		if (qend + sizeof(nx_soa_rr) <= rcap) {
+			r[9] = 1; /* NSCOUNT=1 */
+			memcpy(r + qend, nx_soa_rr, sizeof(nx_soa_rr));
+			return qend + sizeof(nx_soa_rr);
+		}
 		return qend;
 	}
 
@@ -1259,9 +1340,9 @@ static ssize_t resolve_blocking_query(const struct config *c, struct ab_runtime 
 	if (qlen < 12 || (q[2] & 0x80))
 		return -1;
 
-	ab_runtime_maybe_refresh(ab, c);
 	int parsed = (parse_question(q, qlen, host, &qtype, &qend) == 0);
-	if (parsed && ab && ab_check_domain(ab, c, host)) {
+	int ab_res = (parsed && ab) ? ab_lookup_domain(ab, c, host) : 0;
+	if (ab_res > 0) {
 		if (bump_stats)
 			ab_telemetry_bump(ab, 1, 0, 0, host);
 		size_t sn = synth_adblock_reply(c, q, qend, qtype, r, rcap);
@@ -1291,6 +1372,16 @@ static ssize_t resolve_blocking_query(const struct config *c, struct ab_runtime 
 	    (parsed && (parse_question(r, (size_t)n, response_host, NULL, NULL) != 0 ||
 			strcmp(host, response_host) != 0)))
 		return -1;
+
+	if (parsed && ab && ab_res == 0) {
+		char cname_hit[254];
+		if (ab_check_reply_cname(ab, c, r, (size_t)n, cname_hit)) {
+			if (bump_stats)
+				ab_telemetry_bump_cname_hit(ab, cname_hit);
+			size_t sn = synth_adblock_reply(c, q, qend, qtype, r, rcap);
+			return sn > 0 ? (ssize_t)sn : -1;
+		}
+	}
 
 	if (direct) {
 		struct answer a[MAX_IPS];
@@ -1709,6 +1800,21 @@ int main(int argc, char **argv)
 				continue;
 			}
 
+			/* CNAME cloaking check against CPU O(1) AdBlock table before nft install or reply */
+			if (!tx->ab_whitelisted && tx->qend >= 12) {
+				char cname_hit[254];
+				if (ab_check_reply_cname(&ab, c, rep_buf, (size_t)rn, cname_hit)) {
+					ab_telemetry_bump_cname_hit(&ab, cname_hit);
+					size_t sn = synth_adblock_reply(c, tx->qbuf, tx->qend, tx->qtype,
+									rep_buf, UDP_BUF_SIZE);
+					if (sn > 0)
+						(void)sendto(udp, rep_buf, sn, MSG_NOSIGNAL,
+							     (struct sockaddr *)&tx->client_addr, tx->client_len);
+					udp_tx_close(tx);
+					continue;
+				}
+			}
+
 			int ok = 1;
 			if (tx->is_direct) {
 				struct answer ans[MAX_IPS];
@@ -1750,8 +1856,9 @@ int main(int argc, char **argv)
 				size_t qend = 0;
 				int parsed = (parse_question(pkt_buf, (size_t)qn, host, &qtype, &qend) == 0);
 
-				/* ~30 ns O(1) WB-cached SHM AdBlock check: 0 fork, 0 socket, instant reply! */
-				if (parsed && ab_check_domain(&ab, c, host)) {
+				/* ~30 ns O(1) CPU RAM (tmpfs) AdBlock check: 0 fork, 0 socket, instant reply! */
+				int ab_res = parsed ? ab_lookup_domain(&ab, c, host) : 0;
+				if (ab_res > 0) {
 					ab_telemetry_bump(&ab, 1, 0, 0, host);
 					size_t sn = synth_adblock_reply(c, pkt_buf, qend, qtype, rep_buf, UDP_BUF_SIZE);
 					if (sn > 0)
@@ -1809,8 +1916,10 @@ int main(int argc, char **argv)
 				tx->up_txid = ++tx_seq;
 				tx->qtype = qtype;
 				tx->is_direct = direct;
+				tx->ab_whitelisted = (ab_res < 0);
 				tx->client_addr = client;
 				tx->client_len = cl;
+				tx->qend = parsed ? qend : 0;
 				tx->qlen = (size_t)qn;
 				memcpy(tx->qbuf, pkt_buf, (size_t)qn);
 				if (parsed)

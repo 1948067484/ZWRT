@@ -421,23 +421,50 @@ static int cmd_sanitize_set(int argc, char **argv)
  * 2. Multi-Format AdBlock Compiler -> WB-Cached tmpfs Shared-Memory Hash Table
  * ========================================================================= */
 
+struct arena_chunk {
+	struct arena_chunk *next;
+	size_t              used;
+	size_t              cap;
+	char                data[];
+};
+
 struct raw_rule {
-	char    *domain;
-	uint16_t len;
-	uint16_t flags;
+	const char *domain;
+	uint16_t    len;
+	uint16_t    flags;
 };
 
 struct rule_list {
-	struct raw_rule *items;
-	size_t           len;
-	size_t           cap;
+	struct raw_rule    *items;
+	size_t              len;
+	size_t              cap;
+	struct arena_chunk *arena;
 };
+
+static char *rule_arena_alloc(struct rule_list *rl, size_t n)
+{
+	struct arena_chunk *ch = rl->arena;
+	if (!ch || ch->used + n > ch->cap) {
+		size_t cap = n > 65536U ? n : 65536U;
+		struct arena_chunk *nch = malloc(sizeof(*nch) + cap);
+		if (!nch)
+			return NULL;
+		nch->next = ch;
+		nch->used = 0;
+		nch->cap = cap;
+		rl->arena = nch;
+		ch = nch;
+	}
+	char *p = ch->data + ch->used;
+	ch->used += n;
+	return p;
+}
 
 static int rule_list_push(struct rule_list *rl, const char *dom, size_t len, uint16_t flags)
 {
 	if (!len || len > 253)
 		return 0;
-	if (rl->len >= 350000U)
+	if (rl->len >= 500000U)
 		return 0;
 	if (rl->len == rl->cap) {
 		size_t ncap = rl->cap ? rl->cap * 2U : 4096U;
@@ -447,7 +474,7 @@ static int rule_list_push(struct rule_list *rl, const char *dom, size_t len, uin
 		rl->items = ni;
 		rl->cap = ncap;
 	}
-	char *copy = malloc(len + 1U);
+	char *copy = rule_arena_alloc(rl, len + 1U);
 	if (!copy)
 		return -1;
 	for (size_t i = 0; i < len; i++) {
@@ -464,8 +491,12 @@ static int rule_list_push(struct rule_list *rl, const char *dom, size_t len, uin
 
 static void rule_list_free(struct rule_list *rl)
 {
-	for (size_t i = 0; i < rl->len; i++)
-		free(rl->items[i].domain);
+	struct arena_chunk *ch = rl->arena;
+	while (ch) {
+		struct arena_chunk *next = ch->next;
+		free(ch);
+		ch = next;
+	}
 	free(rl->items);
 	memset(rl, 0, sizeof(*rl));
 }
@@ -563,13 +594,27 @@ static int parse_adblock_line(char *line, uint16_t force_mode, struct rule_list 
 	if (p[0] == '|' && p[1] == '|') {
 		p += 2;
 		const char *end = p;
-		while (*end && *end != '^' && *end != '$' && *end != '/' && *end != '*')
+		while (*end && *end != '^' && *end != '$' && *end != '/' && *end != '*' &&
+		       !isspace((unsigned char)*end) && *end != '#' && *end != '!')
 			end++;
-		if (*end != '\0' && *end != '$' &&
-		    !(*end == '^' && (end[1] == '\0' || end[1] == '$')))
-			return 0;
-		const char *opt = (*end == '$') ? end :
-				  ((*end == '^' && end[1] == '$') ? (end + 1) : NULL);
+		const char *opt = NULL;
+		if (*end == '^') {
+			const char *after = end + 1;
+			while (*after && isspace((unsigned char)*after))
+				after++;
+			if (*after == '$')
+				opt = after;
+			else if (*after != '\0' && *after != '#' && *after != '!')
+				return 0;
+		} else if (*end == '$') {
+			opt = end;
+		} else if (*end != '\0') {
+			const char *after = end;
+			while (*after && isspace((unsigned char)*after))
+				after++;
+			if (*after != '\0' && *after != '#' && *after != '!')
+				return 0;
+		}
 		if (!abp_options_dns_global_ok(opt))
 			return 0;
 		size_t dlen = (size_t)(end - p);
@@ -592,7 +637,8 @@ static int parse_adblock_line(char *line, uint16_t force_mode, struct rule_list 
 		size_t dlen = (size_t)(s2 - s1);
 		if (!valid_ad_domain(s1, dlen))
 			return 0;
-		if (!strcmp(s2 + 1, "#"))
+		/* dnsmasq: server=/dom/# means allow/use default upstream; address=/dom/# means NULL-IP block */
+		if (!strncmp(p, "server=/", 8) && !strcmp(s2 + 1, "#"))
 			is_allow = 1;
 		return rule_list_push(rl, s1, dlen,
 				      is_allow ? FP_AB_FLAG_ALLOW_SUFFIX : FP_AB_FLAG_BLOCK_SUFFIX);
@@ -836,12 +882,8 @@ static int cmd_adblock_compile(int argc, char **argv)
 	for (size_t i = 0; i < rl.len; i++) {
 		if (unique_cnt > 0 && !strcmp(rl.items[unique_cnt - 1].domain, rl.items[i].domain)) {
 			rl.items[unique_cnt - 1].flags |= rl.items[i].flags;
-			free(rl.items[i].domain);
-			rl.items[i].domain = NULL;
 		} else {
 			rl.items[unique_cnt] = rl.items[i];
-			if (unique_cnt != i)
-				rl.items[i].domain = NULL;
 			total_str_cap += rl.items[unique_cnt].len;
 			unique_cnt++;
 		}

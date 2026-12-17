@@ -79,21 +79,61 @@ write_list_status() {
 	mv -f "${status_file}.next" "$status_file"
 }
 
+_FP_CURL_HTTP=""
+curl_supports_http() {
+	if [ -z "$_FP_CURL_HTTP" ]; then
+		if command -v curl >/dev/null 2>&1 &&
+		   curl -V 2>/dev/null | grep -qiE '^Protocols:.*( |^)https( |$)'; then
+			_FP_CURL_HTTP=1
+		else
+			_FP_CURL_HTTP=0
+		fi
+	fi
+	[ "$_FP_CURL_HTTP" = "1" ]
+}
+
 download_url_to() {
 	local raw_url="$1" out="$2" max_bytes="${3:-8388608}"
-	local url
+	local url attempt=0
 	url=$(apply_github_proxy "$raw_url")
 	case "$url" in
 		http://*|https://*) ;;
 		*) return 1 ;;
 	esac
-	if command -v curl >/dev/null 2>&1; then
-		curl --noproxy '*' --proto '=http,https' --location --max-redirs 4 \
-			--fail --silent --show-error --connect-timeout 10 --max-time 50 \
-			--max-filesize "$max_bytes" "$url" -o "$out"
-	else
-		wget -q -O "$out" "$url" --timeout=30 --no-check-certificate
-	fi
+	while [ "$attempt" -lt 2 ]; do
+		attempt=$((attempt + 1))
+		rm -f "$out"
+		if curl_supports_http; then
+			if curl --noproxy '*' --proto '=http,https' --location --max-redirs 4 \
+				--fail --silent --show-error --connect-timeout 10 --max-time 50 \
+				--max-filesize "$max_bytes" "$url" -o "$out"; then
+				return 0
+			fi
+		elif command -v uclient-fetch >/dev/null 2>&1; then
+			if uclient-fetch -q -T 30 -O "$out" "$url"; then
+				local sz
+				sz=$(wc -c < "$out" 2>/dev/null | tr -d ' ')
+				if [ -n "$sz" ] && [ "$sz" -le "$max_bytes" ]; then
+					return 0
+				fi
+				rm -f "$out"
+				return 1
+			fi
+		else
+			if wget -q -O "$out" "$url" --timeout=30 --no-check-certificate; then
+				local sz
+				sz=$(wc -c < "$out" 2>/dev/null | tr -d ' ')
+				if [ -n "$sz" ] && [ "$sz" -le "$max_bytes" ]; then
+					return 0
+				fi
+				rm -f "$out"
+				return 1
+			fi
+		fi
+		[ "$attempt" -lt 2 ] && sleep 2
+	done
+	rm -f "$out"
+	return 1
 }
 
 # Universal extractor for service vendor feeds: supports Clash .list (IP-CIDR / IP-CIDR6),
@@ -573,10 +613,12 @@ run_adblock_pass() {
 	{ uci -q get flowproxy.global.adblock_whitelist || true; } | tr ' ' '\n' > "$work/allow.txt"
 	{ uci -q get flowproxy.global.adblock_custom_domains || true; } | tr ' ' '\n' > "$work/block.txt"
 
-	if [ "$any_url" = "1" ] && [ "$ok_sources" = "0" ] && [ ! -s "$work/block.txt" ]; then
-		write_adblock_status "failed"
-		rm -rf "$work"
-		return 1
+	if [ "$any_url" = "1" ] && [ "$ok_sources" = "0" ]; then
+		if [ -s "$RUNTIME/adblock.bin" ] || [ ! -s "$work/block.txt" ]; then
+			write_adblock_status "failed"
+			rm -rf "$work"
+			return 1
+		fi
 	fi
 
 	set --

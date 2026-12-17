@@ -86,7 +86,7 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +	__u8  active_tx_path;   /* 0=probing, 1=idm_native, 2=lp_oem */
 +	__u8  omci_tx_mode;
 +	__u8  omci_ik_mode;
-+	__u8  bosa_opsd;
++	__u8  bosa_opsd;        /* 0=off, 1=on, 0xff=unwired/na */
 +	char  sn[20];
 +	char  loid[28];
 +	__u8  pon_tag[8];
@@ -7345,7 +7345,7 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +	info->omci_tx_mode = (u8)READ_ONCE(omci_tx_mode);
 +	info->omci_ik_mode = (u8)READ_ONCE(omci_ik_mode);
 +	info->bosa_opsd = pon->opsd ?
-+			  (gpiod_get_value_cansleep(pon->opsd) > 0 ? 1 : 0) : 0;
++			  (gpiod_get_value_cansleep(pon->opsd) > 0 ? 1 : 0) : 0xff;
 +	strscpy(info->sn, pon->pon_sn, sizeof(info->sn));
 +	strscpy(info->loid, pon->pon_loid, sizeof(info->loid));
 +	memcpy(info->pon_tag, pon->pon_tag, sizeof(info->pon_tag));
@@ -8483,7 +8483,7 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +	seq_printf(m, "service_ready=%u\n", info.service_ready);
 +	seq_printf(m, "flow_count=%u\n", info.flow_count);
 +	seq_printf(m, "vlan_rewrite=%u\n", READ_ONCE(pon->has_vlan_rewrite) ? 1 : 0);
-+	seq_printf(m, "bosa_opsd=%u\n", info.bosa_opsd);
++	seq_printf(m, "bosa_opsd=%s\n", info.bosa_opsd == 0xff ? "na" : (info.bosa_opsd ? "1" : "0"));
 +	seq_printf(m, "pon_tag=%08x%08x\n",
 +		   get_unaligned_be32(&info.pon_tag[0]),
 +		   get_unaligned_be32(&info.pon_tag[4]));
