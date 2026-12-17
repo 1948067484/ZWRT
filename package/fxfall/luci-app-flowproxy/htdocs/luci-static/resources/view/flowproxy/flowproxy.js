@@ -417,10 +417,6 @@ return view.extend({
                             }, this)
                         }, _('Enable HW Offload')));
                     }
-                    if (npu.seddr_avail) {
-                        nNodes.push(' ');
-                        nNodes.push(makeBadge('info', _('SE-DDR Arena (%d KB · 0 Linux RAM)').format(npu.seddr_arena_kb || 4096)));
-                    }
                 } else {
                     nNodes.push(makeBadge('muted', _('Standard Netfilter Fastpath (non-NPU target)')));
                 }
@@ -519,9 +515,7 @@ return view.extend({
             var abEl = container.querySelector('#adblock-live-status');
             if (abEl) {
                 var abNodes = [];
-                var storeLabel = (ab.storage === 'seddr' || ab.storage === 'seddr_merged')
-                    ? _('SE-DDR Reserved Memory (0 KiB Linux RAM)')
-                    : (ab.storage === 'tmpfs' ? _('tmpfs Shared Memory') : _('Not compiled yet'));
+                var storeLabel = (ab.storage === 'tmpfs') ? _('tmpfs Shared Memory') : _('Not compiled yet');
                 abNodes.push(makeBadge(ab.enabled ? 'ok' : 'muted', ab.enabled ? _('Enabled') : _('Disabled')));
                 abNodes.push(' ' + _('%d block rules / %d whitelist (%s)').format(ab.rules || 0, ab.allows || 0, storeLabel));
                 abNodes.push(' · ' + _('Blocked queries: %d / %d').format(ab.hits || 0, ab.queries_total || 0));
@@ -649,7 +643,7 @@ return view.extend({
 
         /* Pure English brand name "FlowProxy" matching Prism & Lumen */
         m = new form.Map('flowproxy', 'FlowProxy',
-            _('NPU-accelerated traffic diversion and zero-overhead SE-DDR DNS/AdBlock gateway. Changes take effect automatically upon clicking "Save & Apply".'));
+            _('NPU-accelerated traffic diversion and high-speed shared-memory DNS/AdBlock gateway. Changes take effect automatically upon clicking "Save & Apply".'));
 
         if (!document.getElementById('flowproxy-style')) {
             document.head.appendChild(E('style', { id: 'flowproxy-style' }, [
@@ -1246,7 +1240,7 @@ return view.extend({
         };
 
         // =====================================================================
-        // 5. AdBlock Tab (Zero-Linux-RAM SE-DDR O(1) Hash Engine)
+        // 5. AdBlock Tab (WB-Cached Shared-Memory O(1) Hash Engine)
         // =====================================================================
         o = s.taboption('adblock', form.DummyValue, '_adblock_status', _('AdBlock Engine Status'));
         o.rawhtml = true;
@@ -1254,7 +1248,7 @@ return view.extend({
 
         o = s.taboption('adblock', form.Flag, 'adblock_enabled', _('Enable ultra-low-overhead AdBlock'));
         o.default = '0'; o.rmempty = false;
-        o.description = _('Compiles multi-format adblists into a pruned 64-bit hash table inside ZTE SE-DDR reserved memory (0 KiB Linux heap / 0 dnsmasq bloat, ~150 ns lookup).');
+        o.description = _('Compiles multi-format adblists into a pruned 64-bit shared-memory hash table (0 dnsmasq bloat, ~30 ns O(1) lookup).');
 
         o = s.taboption('adblock', form.ListValue, 'adblock_response', _('Blocked query response'));
         o.value('nxdomain', _('NXDOMAIN (recommended, stops client retries immediately)'));
@@ -1290,7 +1284,7 @@ return view.extend({
         o.inputtitle = _('Update & hot-reload now');
         o.inputstyle = 'apply';
         o.onclick = function() {
-            return self.runAsyncUpdateModal(m, 'adblock', '', '', _('Downloading adblist feeds, pruning subdomains and compiling into SE-DDR...'));
+            return self.runAsyncUpdateModal(m, 'adblock', '', '', _('Downloading adblist feeds, pruning subdomains and compiling hash table...'));
         };
 
         o = s.taboption('adblock', form.DummyValue, '_adblock_tester', _('Domain diagnostic test'));
@@ -1323,15 +1317,11 @@ return view.extend({
         };
 
         // =====================================================================
-        // 6. Advanced Tab (NPU/SE-DDR Tuning + Watchdog Fallback + Backup/Import)
+        // 6. Advanced Tab (NPU Tuning + Watchdog Fallback + Backup/Import)
         // =====================================================================
         o = s.taboption('advanced', form.Flag, 'npu_offload_assist', _('Auto-enable ZTE NPU hardware flow offload'));
         o.default = '1'; o.rmempty = false;
         o.description = _('Automatically enables fw4 hardware flow offloading when ZTE NPU silicon is ready so direct IPv4/IPv6 flows and sidecar WAN tunnels run at 2.5G/10G wire speed.');
-
-        o = s.taboption('advanced', form.Flag, 'seddr_enable', _('Use ZTE SE-DDR reserved memory arena'));
-        o.default = '1'; o.rmempty = false;
-        o.description = _('Maps unused Slice 6 (0x91000000 + 28 MiB) physical reserved memory for AdBlock hash tables and telemetry with zero Linux RAM usage.');
 
         o = s.taboption('advanced', form.ListValue, 'ct_fastpath', _('Conntrack first-packet memoization'));
         o.value('auto', _('Auto (enable when per-rule debug counters are off, recommended)'));

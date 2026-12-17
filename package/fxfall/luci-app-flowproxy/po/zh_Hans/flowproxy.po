@@ -163,8 +163,8 @@ msgstr "关闭"
 msgid "Common Web ports only (80, 443, 8080, 8443 — P2P/BT direct via NPU)"
 msgstr "仅常用网页端口（80, 443, 8080, 8443 —— BT/PT 高端口直入 NPU 硬加速）"
 
-msgid "Compiles multi-format adblists into a pruned 64-bit hash table inside ZTE SE-DDR reserved memory (0 KiB Linux heap / 0 dnsmasq bloat, ~150 ns lookup)."
-msgstr "将多格式 adblist 剪枝编译为 64 位开放寻址哈希表并驻留于 ZTE SE-DDR 物理保留内存（0 KiB 系统内存占用、零 dnsmasq 膨胀、~150 ns 极速响应）。"
+msgid "Compiles multi-format adblists into a pruned 64-bit shared-memory hash table (0 dnsmasq bloat, ~30 ns O(1) lookup)."
+msgstr "将多格式 adblist 剪枝编译为 64 位开放寻址共享内存哈希表（零 dnsmasq 膨胀、~30 ns O(1) 极速查询）。"
 
 msgid "Configuration export failed."
 msgstr "导出配置失败。"
@@ -298,8 +298,8 @@ msgstr "下载失败"
 msgid "Download or validation failed; existing rules preserved."
 msgstr "下载或校验失败；已保留现有有效规则。"
 
-msgid "Downloading adblist feeds, pruning subdomains and compiling into SE-DDR..."
-msgstr "正在下载去广告订阅、剪枝冗余子域并编译写入 SE-DDR……"
+msgid "Downloading adblist feeds, pruning subdomains and compiling hash table..."
+msgstr "正在下载去广告订阅、剪枝冗余子域并编译共享内存哈希表……"
 
 msgid "Downloading and verifying Apple / Microsoft 365 IP ranges..."
 msgstr "正在下载并校验 Apple / Microsoft 365 服务 IP 网段……"
@@ -335,7 +335,7 @@ msgid "Enable direct domains"
 msgstr "启用域名直连（绕过 NAS）"
 
 msgid "Enable ultra-low-overhead AdBlock"
-msgstr "启用极低开销 SE-DDR 去广告"
+msgstr "启用极低开销去广告"
 
 msgid "Enabled"
 msgstr "已启用"
@@ -496,9 +496,6 @@ msgstr "日志"
 msgid "LuCI Support for FlowProxy Traffic Diversion"
 msgstr "FlowProxy NPU 智能流量分流与去广告网关"
 
-msgid "Maps unused Slice 6 (0x91000000 + 28 MiB) physical reserved memory for AdBlock hash tables and telemetry with zero Linux RAM usage."
-msgstr "映射空闲 SE-DDR Slice 6（0x91000000 + 28 MiB）物理保留内存承载去广告哈希表与遥测计数，实现零系统内存占用。"
-
 msgid "Master switch updated."
 msgstr "总开关状态已更新。"
 
@@ -532,8 +529,8 @@ msgstr "每月（每 30 天）"
 msgid "NPU & Hardware Offload"
 msgstr "NPU 与硬件卸载"
 
-msgid "NPU-accelerated traffic diversion and zero-overhead SE-DDR DNS/AdBlock gateway. Changes take effect automatically upon clicking \"Save & Apply\"."
-msgstr "深度协同 ZTE NPU 硬件流表与 SE-DDR 保留内存的智能流量分流及零开销去广告网关。点击“保存并应用”后配置自动生效。"
+msgid "NPU-accelerated traffic diversion and high-speed shared-memory DNS/AdBlock gateway. Changes take effect automatically upon clicking \"Save & Apply\"."
+msgstr "深度协同 ZTE NPU 硬件流表与高速共享内存的智能流量分流及去广告网关。点击“保存并应用”后配置自动生效。"
 
 msgid "NXDOMAIN (recommended, stops client retries immediately)"
 msgstr "NXDOMAIN（推荐，令客户端立即停止重试）"
@@ -694,12 +691,6 @@ msgstr "运行中；已缓存 %d 个 IPv4 / %d 个 IPv6 地址"
 msgid "Running; %d cached IPv4 addresses"
 msgstr "运行中；已缓存 %d 个 IPv4 地址"
 
-msgid "SE-DDR Arena (%d KB · 0 Linux RAM)"
-msgstr "SE-DDR 保留内存池（%d KB · 0 系统内存）"
-
-msgid "SE-DDR Reserved Memory (0 KiB Linux RAM)"
-msgstr "SE-DDR 物理保留内存（0 KiB 系统内存占用）"
-
 msgid "Scanning DHCP leases, ARP and IPv6 neighbor tables..."
 msgstr "正在扫描 DHCP 租约、ARP 与 IPv6 邻居表……"
 
@@ -816,9 +807,6 @@ msgstr "正在更新规则"
 
 msgid "Uploading configuration: %d%%"
 msgstr "正在上传配置：%d%%"
-
-msgid "Use ZTE SE-DDR reserved memory arena"
-msgstr "启用 ZTE SE-DDR 物理保留内存池"
 
 msgid "Use an HTTPS URL without credentials or whitespace."
 msgstr "请输入不含账号密码或空白字符的 HTTPS 地址。"

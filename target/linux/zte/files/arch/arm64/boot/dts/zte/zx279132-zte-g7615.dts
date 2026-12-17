@@ -9,7 +9,6 @@
  *  - SoC:      ZTE ZXIC ZX279132 (28nm 4x Cortex-A53 @ 250..1100 MHz, pvt@600100)
  *  - Memory:   512 MiB DDR @ 0x80000000:
  *                * 0x8f800000..0x8fa00000  ipsec_reserved     2 MiB (BTTL SEC)
- *                * 0x91000000..0x93000000  se_ddr_reserved   32 MiB (unified PON NPU SE-DDR)
  *                * 0x93000000..0x95000000  woe_ddr_reserved  32 MiB (Wi-Fi WOE offload)
  *                * 0x9ef80000..0xa0000000  secmon_reserved 16.5 MiB (EL3 patch=9ef80000)
  *  - Flash:    256 MiB SPI-NAND on &spifc @ 104 MHz (Syzygy prod-single-104 layout:
@@ -56,9 +55,7 @@
 
 	reserved-memory {
 		/*
-		 * Keep se_ddr_reserved uniformly at 0x91000000 (inherited from
-		 * zx279132-xgpon-onu.dtsi) across all PON models, and carve out
-		 * 32 MiB at 0x93000000 for Wi-Fi WOE offload (woe@19200000).
+		 * Carve out 32 MiB at 0x93000000 for Wi-Fi WOE offload (woe@19200000).
 		 */
 		woe_ddr_reserved: buffer@93000000 {
 			reg = <0x0 0x93000000 0x0 0x02000000>;

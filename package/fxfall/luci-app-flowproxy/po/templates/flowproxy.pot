@@ -162,7 +162,7 @@ msgstr ""
 msgid "Common Web ports only (80, 443, 8080, 8443 — P2P/BT direct via NPU)"
 msgstr ""
 
-msgid "Compiles multi-format adblists into a pruned 64-bit hash table inside ZTE SE-DDR reserved memory (0 KiB Linux heap / 0 dnsmasq bloat, ~150 ns lookup)."
+msgid "Compiles multi-format adblists into a pruned 64-bit shared-memory hash table (0 dnsmasq bloat, ~30 ns O(1) lookup)."
 msgstr ""
 
 msgid "Configuration export failed."
@@ -297,7 +297,7 @@ msgstr ""
 msgid "Download or validation failed; existing rules preserved."
 msgstr ""
 
-msgid "Downloading adblist feeds, pruning subdomains and compiling into SE-DDR..."
+msgid "Downloading adblist feeds, pruning subdomains and compiling hash table..."
 msgstr ""
 
 msgid "Downloading and verifying Apple / Microsoft 365 IP ranges..."
@@ -495,9 +495,6 @@ msgstr ""
 msgid "LuCI Support for FlowProxy Traffic Diversion"
 msgstr ""
 
-msgid "Maps unused Slice 6 (0x91000000 + 28 MiB) physical reserved memory for AdBlock hash tables and telemetry with zero Linux RAM usage."
-msgstr ""
-
 msgid "Master switch updated."
 msgstr ""
 
@@ -531,7 +528,7 @@ msgstr ""
 msgid "NPU & Hardware Offload"
 msgstr ""
 
-msgid "NPU-accelerated traffic diversion and zero-overhead SE-DDR DNS/AdBlock gateway. Changes take effect automatically upon clicking \"Save & Apply\"."
+msgid "NPU-accelerated traffic diversion and high-speed shared-memory DNS/AdBlock gateway. Changes take effect automatically upon clicking \"Save & Apply\"."
 msgstr ""
 
 msgid "NXDOMAIN (recommended, stops client retries immediately)"
@@ -693,12 +690,6 @@ msgstr ""
 msgid "Running; %d cached IPv4 addresses"
 msgstr ""
 
-msgid "SE-DDR Arena (%d KB · 0 Linux RAM)"
-msgstr ""
-
-msgid "SE-DDR Reserved Memory (0 KiB Linux RAM)"
-msgstr ""
-
 msgid "Scanning DHCP leases, ARP and IPv6 neighbor tables..."
 msgstr ""
 
@@ -814,9 +805,6 @@ msgid "Updating Rules"
 msgstr ""
 
 msgid "Uploading configuration: %d%%"
-msgstr ""
-
-msgid "Use ZTE SE-DDR reserved memory arena"
 msgstr ""
 
 msgid "Use an HTTPS URL without credentials or whitespace."
