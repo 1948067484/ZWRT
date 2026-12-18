@@ -2,7 +2,7 @@ Subject: [PATCH] i2c: add ZTE ZX279133 I2C controller driver
 
 --- /dev/null
 +++ b/Documentation/devicetree/bindings/i2c/zte,zx279133-i2c.yaml
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,80 @@
 +# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
 +%YAML 1.2
 +---
@@ -48,6 +48,12 @@ Subject: [PATCH] i2c: add ZTE ZX279133 I2C controller driver
 +    minimum: 10000
 +    maximum: 400000
 +    default: 100000
++
++  zte,poll-mode:
++    type: boolean
++    description:
++      Use polled completion instead of the interrupt. Required on boards
++      where the shared I2C interrupt line cannot be used reliably.
 +
 +required:
 +  - compatible
@@ -108,7 +114,7 @@ Subject: [PATCH] i2c: add ZTE ZX279133 I2C controller driver
  
 --- /dev/null
 +++ b/drivers/i2c/busses/i2c-zx279133.c
-@@ -0,0 +1,480 @@
+@@ -0,0 +1,534 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE ZX279133 I2C bus controller driver
@@ -128,6 +134,7 @@ Subject: [PATCH] i2c: add ZTE ZX279133 I2C controller driver
 +#include <linux/mod_devicetable.h>
 +#include <linux/module.h>
 +#include <linux/platform_device.h>
++#include <linux/property.h>
 +#include <linux/reset.h>
 +
 +#define ZX279133_I2C_CMD		0x04
@@ -176,6 +183,7 @@ Subject: [PATCH] i2c: add ZTE ZX279133 I2C controller driver
 +	u32 bus_freq_hz;
 +	int irq;
 +	int msg_err;
++	bool poll_mode;
 +};
 +
 +static void zx279133_i2c_disable_irq(void *data)
@@ -209,7 +217,8 @@ Subject: [PATCH] i2c: add ZTE ZX279133 I2C controller driver
 +	if (i2c->rstc)
 +		reset_control_reset(i2c->rstc);
 +
-+	writel(ZX279133_CMD_MASTER | ZX279133_CMD_IRQ_ENABLE,
++	writel(ZX279133_CMD_MASTER |
++	       (i2c->poll_mode ? 0 : ZX279133_CMD_IRQ_ENABLE),
 +	       i2c->base + ZX279133_I2C_CMD);
 +
 +	rate = clk_get_rate(i2c->wclk);
@@ -296,8 +305,54 @@ Subject: [PATCH] i2c: add ZTE ZX279133 I2C controller driver
 +static void zx279133_i2c_recover(struct zx279133_i2c *i2c)
 +{
 +	writel(ZX279133_CMD_MASTER, i2c->base + ZX279133_I2C_CMD);
-+	synchronize_irq(i2c->irq);
++	if (!i2c->poll_mode)
++		synchronize_irq(i2c->irq);
 +	zx279133_i2c_hw_init(i2c);
++}
++
++static int zx279133_i2c_wait_done(struct zx279133_i2c *i2c)
++{
++	unsigned long deadline;
++	u32 stat;
++	int ret;
++
++	if (!i2c->poll_mode) {
++		if (!wait_for_completion_timeout(&i2c->done,
++						 ZX279133_I2C_XFER_TIMEOUT))
++			return -ETIMEDOUT;
++		return 0;
++	}
++
++	deadline = jiffies + ZX279133_I2C_XFER_TIMEOUT;
++	for (;;) {
++		stat = readl(i2c->base + ZX279133_I2C_STAT);
++		/* Status bit 6 is not a completion/error flag and may stay set. */
++		stat &= ~BIT(6);
++
++		if (stat & ZX279133_STAT_ERR_MASK) {
++			u32 cmd = readl(i2c->base + ZX279133_I2C_CMD);
++
++			writel(cmd & ~ZX279133_CMD_START,
++			       i2c->base + ZX279133_I2C_CMD);
++			writel(stat | ZX279133_STAT_INT_CLR,
++			       i2c->base + ZX279133_I2C_STAT);
++			if (stat & ZX279133_STAT_ERR_DEVICE)
++				return -ENXIO;
++			if (stat & ZX279133_STAT_ERR_DATA)
++				return -EIO;
++			return -EBUSY;
++		}
++
++		if (stat & ZX279133_STAT_TRANS_DONE) {
++			writel(stat | ZX279133_STAT_INT_CLR,
++			       i2c->base + ZX279133_I2C_STAT);
++			return 0;
++		}
++
++		if (time_after(jiffies, deadline))
++			return -ETIMEDOUT;
++		cpu_relax();
++	}
 +}
 +
 +static irqreturn_t zx279133_i2c_isr(int irq, void *dev_id)
@@ -345,7 +400,7 @@ Subject: [PATCH] i2c: add ZTE ZX279133 I2C controller driver
 +					   ZX279133_FIFO_DEPTH);
 +		unsigned int read_cnt = 0;
 +		unsigned long deadline;
-+		unsigned long time_left;
++		int ret;
 +
 +		zx279133_i2c_flush_rx_fifo(i2c);
 +		reinit_completion(&i2c->done);
@@ -354,11 +409,11 @@ Subject: [PATCH] i2c: add ZTE ZX279133 I2C controller driver
 +		writel(chunk - 1U, i2c->base + ZX279133_I2C_RDCONF);
 +		zx279133_i2c_start_ctrl(i2c, true);
 +
-+		time_left = wait_for_completion_timeout(&i2c->done,
-+							ZX279133_I2C_XFER_TIMEOUT);
-+		if (!time_left) {
-+			zx279133_i2c_recover(i2c);
-+			return -ETIMEDOUT;
++		ret = zx279133_i2c_wait_done(i2c);
++		if (ret) {
++			if (ret == -ETIMEDOUT)
++				zx279133_i2c_recover(i2c);
++			return ret;
 +		}
 +
 +		if (i2c->msg_err)
@@ -393,7 +448,7 @@ Subject: [PATCH] i2c: add ZTE ZX279133 I2C controller driver
 +	unsigned int remaining = msg->len;
 +	unsigned int written;
 +	unsigned long deadline;
-+	unsigned long time_left;
++	int ret;
 +
 +	zx279133_i2c_flush_tx_fifo(i2c);
 +	reinit_completion(&i2c->done);
@@ -422,11 +477,11 @@ Subject: [PATCH] i2c: add ZTE ZX279133 I2C controller driver
 +			usleep_range(50, 100);
 +	}
 +
-+	time_left = wait_for_completion_timeout(&i2c->done,
-+						ZX279133_I2C_XFER_TIMEOUT);
-+	if (!time_left) {
-+		zx279133_i2c_recover(i2c);
-+		return -ETIMEDOUT;
++	ret = zx279133_i2c_wait_done(i2c);
++	if (ret) {
++		if (ret == -ETIMEDOUT)
++			zx279133_i2c_recover(i2c);
++		return ret;
 +	}
 +
 +	return i2c->msg_err;
@@ -435,8 +490,8 @@ Subject: [PATCH] i2c: add ZTE ZX279133 I2C controller driver
 +static int zx279133_i2c_xfer_quick(struct zx279133_i2c *i2c,
 +				   struct i2c_msg *msg)
 +{
-+	unsigned long time_left;
 +	bool is_read = !!(msg->flags & I2C_M_RD);
++	int ret;
 +
 +	zx279133_i2c_flush_tx_fifo(i2c);
 +	zx279133_i2c_flush_rx_fifo(i2c);
@@ -444,11 +499,11 @@ Subject: [PATCH] i2c: add ZTE ZX279133 I2C controller driver
 +	i2c->msg_err = 0;
 +
 +	zx279133_i2c_start_ctrl(i2c, is_read);
-+	time_left = wait_for_completion_timeout(&i2c->done,
-+						ZX279133_I2C_XFER_TIMEOUT);
-+	if (!time_left) {
-+		zx279133_i2c_recover(i2c);
-+		return -ETIMEDOUT;
++	ret = zx279133_i2c_wait_done(i2c);
++	if (ret) {
++		if (ret == -ETIMEDOUT)
++			zx279133_i2c_recover(i2c);
++		return ret;
 +	}
 +
 +	return i2c->msg_err;
@@ -534,23 +589,28 @@ Subject: [PATCH] i2c: add ZTE ZX279133 I2C controller driver
 +	i2c_parse_fw_timings(dev, &timings, true);
 +	i2c->bus_freq_hz = timings.bus_freq_hz ? timings.bus_freq_hz :
 +			   I2C_MAX_STANDARD_MODE_FREQ;
++	i2c->poll_mode = device_property_read_bool(dev, "zte,poll-mode");
 +
-+	irq = platform_get_irq(pdev, 0);
-+	if (irq < 0)
-+		return irq;
-+
-+	i2c->irq = irq;
 +	init_completion(&i2c->done);
 +	zx279133_i2c_hw_init(i2c);
 +
-+	ret = devm_request_irq(dev, irq, zx279133_i2c_isr, 0,
-+			       dev_name(dev), i2c);
-+	if (ret)
-+		return dev_err_probe(dev, ret, "failed to request irq %d\n", irq);
++	if (!i2c->poll_mode) {
++		irq = platform_get_irq(pdev, 0);
++		if (irq < 0)
++			return irq;
 +
-+	ret = devm_add_action_or_reset(dev, zx279133_i2c_disable_irq, i2c);
-+	if (ret)
-+		return ret;
++		i2c->irq = irq;
++		ret = devm_request_irq(dev, irq, zx279133_i2c_isr, 0,
++				       dev_name(dev), i2c);
++		if (ret)
++			return dev_err_probe(dev, ret,
++					     "failed to request irq %d\n", irq);
++
++		ret = devm_add_action_or_reset(dev, zx279133_i2c_disable_irq,
++					       i2c);
++		if (ret)
++			return ret;
++	}
 +
 +	i2c_set_adapdata(&i2c->adap, i2c);
 +	i2c->adap.owner = THIS_MODULE;
