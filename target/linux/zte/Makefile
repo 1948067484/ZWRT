@@ -4,14 +4,14 @@ include $(TOPDIR)/rules.mk
 
 BOARD:=zte
 BOARDNAME:=ZTE SoCs
-SUBTARGETS:=zx279133
+SUBTARGETS:=zx279133 zx279131
 FEATURES:=dt gpio ramdisk cpiogz squashfs usb nand pci pcie
 KERNEL_PATCHVER:=7.3
 
 DEVICE_TYPE:=basic
 
 define Target/Description
-	Build images for the ZTE ZX279133 SoC family (routers and XGPON/10G-EPON ONUs).
+	Build images for the ZTE ZX279133/ZX279131 SoC family (routers and GPON/XG-PON ONUs).
 endef
 
 include $(INCLUDE_DIR)/target.mk

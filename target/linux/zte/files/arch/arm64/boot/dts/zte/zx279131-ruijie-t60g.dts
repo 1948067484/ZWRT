@@ -1,0 +1,275 @@
+// SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+/*
+ * Star-Net Ruijie T60G (ZX279131, 512 MiB DDR3, 256 MiB NAND, 4GE + XG-PON)
+ *
+ * Reuses the ZX279133 SoC infrastructure (clock/reset/pinctrl/gpio/uart/i2c)
+ * and adds the ZX279131-specific PON and PP/SW Ethernet blocks.
+ *
+ * This board is currently booted from an initramfs FIT image only; the NAND
+ * controller is left disabled, with the stock partition map recorded
+ * read-only, until write/ECC support has been validated on real hardware.
+ */
+/dts-v1/;
+#include "zx279133.dtsi"
+
+/ {
+	model = "Ruijie T60G";
+	compatible = "ruijie,t60g", "zte,zx279131";
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x0 0x80000000 0x0 0x20000000>; /* 512 MiB */
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* ZX279131 PP buffer pool and rings, same layout as stock DT */
+		pp_pool: pp-pool@9cc00000 {
+			reg = <0x0 0x9cc00000 0x0 0x1900000>;
+		};
+
+		pp_rings: pp-rings@9e500000 {
+			reg = <0x0 0x9e500000 0x0 0x300000>;
+			no-map;
+		};
+	};
+};
+
+&uart0 {
+	status = "okay";
+	/* ZX279131 UART0 is SPI 12; zx279133.dtsi has SPI 31. */
+	interrupts = <GIC_SPI 12 IRQ_TYPE_LEVEL_HIGH>;
+};
+
+&watchdog0 {
+	timeout-sec = <60>;
+	status = "okay";
+};
+
+/*
+ * Keep the NAND controller disabled while T60G boots from an initramfs FIT.
+ * Record the verified stock /proc/mtd layout (256 MiB, 128 KiB erase blocks)
+ * and mark every partition read-only; flashing stays out of scope for the
+ * initial bring-up PR.
+ */
+&nand {
+	status = "disabled";
+	#address-cells = <1>;
+	#size-cells = <1>;
+
+	partitions {
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		partition@0 {
+			label = "u-boot";
+			reg = <0x00000000 0x00200000>;
+			read-only;
+		};
+		partition@200000 {
+			label = "parameter tags";
+			reg = <0x00200000 0x00400000>;
+			read-only;
+		};
+		partition@600000 {
+			label = "kernel0";
+			reg = <0x00600000 0x02000000>;
+			read-only;
+		};
+		partition@2600000 {
+			label = "middleware";
+			reg = <0x02600000 0x00400000>;
+			read-only;
+		};
+		partition@2a00000 {
+			label = "usercfg";
+			reg = <0x02a00000 0x00800000>;
+			read-only;
+		};
+		partition@3200000 {
+			label = "kernel1";
+			reg = <0x03200000 0x02000000>;
+			read-only;
+		};
+		partition@5200000 {
+			label = "others";
+			reg = <0x05200000 0x00600000>;
+			read-only;
+		};
+		partition@5800000 {
+			label = "wlan";
+			reg = <0x05800000 0x00400000>;
+			read-only;
+		};
+		partition@5c00000 {
+			label = "phoneapp";
+			reg = <0x05c00000 0x00200000>;
+			read-only;
+		};
+		partition@5e00000 {
+			label = "osgi";
+			reg = <0x05e00000 0x01e00000>;
+			read-only;
+		};
+		partition@7c00000 {
+			label = "plugin_data";
+			reg = <0x07c00000 0x06300000>;
+			read-only;
+		};
+		partition@df00000 {
+			label = "osgi1";
+			reg = <0x0df00000 0x01e00000>;
+			read-only;
+		};
+		partition@fd00000 {
+			label = "phoneapp1";
+			reg = <0x0fd00000 0x00200000>;
+			read-only;
+		};
+		partition@ff00000 {
+			label = "GN25L95_datas";
+			reg = <0x0ff00000 0x00100000>;
+			read-only;
+		};
+	};
+};
+
+&spifc {
+	status = "disabled";
+};
+
+/* T60G: the generic ZX279133 PWM CPU regulator aborts on this board. */
+&cpu_regulator {
+	status = "disabled";
+};
+
+/*
+ * CPU runs from the fixed 0.9V BUCK rail, so there is no software-controlled
+ * CPU supply.  Drop cpu-supply to let cpufreq-dt bind and drive the a53_mclk
+ * mux / CPU PLL directly.
+ */
+&{/cpus/cpu@0} {
+	/delete-property/ cpu-supply;
+};
+
+&{/cpus/cpu@1} {
+	/delete-property/ cpu-supply;
+};
+
+/* ZX279131 Cortex-A53 cluster is rated up to 1.2 GHz. */
+&cpu_opp_table {
+	/delete-node/ opp-1300000000;
+	/delete-node/ opp-1400000000;
+};
+
+/*
+ * The dedicated zx279131-eth driver owns the MDIO window at 0x14f01000.
+ * Disable the generic MDIO bus so its ioremap does not conflict.
+ */
+&mdio0 {
+	status = "disabled";
+};
+
+/*
+ * ZX279131 PON SerDes lives in the 0x10e4_0000 window (sysctrl block),
+ * not at 0x1600_0000 (that is USB3 on this SoC). PLL window 0x10e3_0000.
+ */
+&pon_serdes {
+	reg = <0x0 0x10e40000 0x0 0x10000>,
+	      <0x0 0x10e30000 0x0 0x10000>,
+	      <0x0 0x10e100c0 0x0 0x8>;
+	/* handled directly by the standalone zx279131-pon driver */
+	status = "disabled";
+};
+
+&uni_serdes {
+	status = "disabled";
+};
+
+&xpcs0 {
+	status = "disabled";
+};
+
+&xpcs1 {
+	status = "disabled";
+};
+
+/* ZX279131 has no NPPT/NPU block; see pon@17000000 below. */
+&nppt {
+	status = "disabled";
+};
+
+/*
+ * ZX279131 PP/SW 4-port GE Ethernet (lan1..lan4).
+ * Direct register-level driver derived from the stock 6.18 BSP.
+ */
+/ {
+	ethernet@18000000 {
+		compatible = "zte,zx279131-eth";
+		reg = <0x0 0x18000000 0x0 0x1000000>,	/* PP */
+		      <0x0 0x1a000000 0x0 0x1000000>,	/* SW */
+		      <0x0 0x14f01000 0x0 0x1000>,	/* MDIO */
+		      <0x0 0x10e10000 0x0 0x1000>,	/* topcrm */
+		      <0x0 0x14f0d000 0x0 0x1000>,	/* efuse */
+		      <0x0 0x17000000 0x0 0x300000>;	/* PON window */
+		reg-names = "pp", "sw", "mdio", "topcrm", "efuse", "pon";
+		interrupts = <GIC_SPI 39 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&lsp1_clk ZX279133_LSP1_CLK_MDIO0_WCLK>,
+			 <&lsp1_clk ZX279133_LSP1_CLK_MDIO0_PCLK>;
+		clock-names = "mdio_wclk", "mdio_pclk";
+		memory-region = <&pp_pool>, <&pp_rings>;
+		status = "okay";
+	};
+};
+
+/*
+ * Standalone ZX279131 XPON block: SerDes + XMAC + PLOAM state machine,
+ * driven by drivers/net/ethernet/zte/zx279131-pon.c.
+ */
+/ {
+	pon: pon@17000000 {
+		compatible = "zte,zx279131-pon";
+		reg = <0x0 0x17000000 0x0 0x1000000>,	/* XMAC / PON */
+		      <0x0 0x10e40000 0x0 0x10000>,	/* SerDes */
+		      <0x0 0x10e10000 0x0 0x10000>,	/* top_crm */
+		      <0x0 0x10e00000 0x0 0x10000>,	/* sys_ctrl */
+		      <0x0 0x10e20000 0x0 0x10000>,	/* pin_mux */
+		      <0x0 0x10e30000 0x0 0x10000>,	/* ncs_pll */
+		      <0x0 0x14f0d000 0x0 0x1000>;	/* efuse */
+		reg-names = "pon", "serdes", "topcrm", "sysctrl",
+			    "pinmux", "ncspll", "efuse";
+		/* Stock 131G DT: PON IRQ is GIC SPI 37 (DT cell 0x25). */
+		interrupts = <GIC_SPI 37 IRQ_TYPE_LEVEL_HIGH>;
+		tx-power-gpios = <&gpio3 0 1>; /* p3-1, active low */
+		pinctrl-names = "default";
+		pinctrl-0 = <&pon_ben_pins>;
+		status = "okay";
+	};
+};
+
+/*
+ * BOSA (GN28L95) management bus at 14f03000 (100 kHz).  T60G routes its
+ * I2C interrupt through a shared line where status bit 6 can stay set, so
+ * use the controller's support for DT-selected polled completion.
+ */
+&i2c0 {
+	zte,poll-mode;
+	status = "okay";
+};
+
+/* SPI37 belongs to PON on T60G, not GPIO3. */
+&gpio3 {
+	status = "disabled";
+};

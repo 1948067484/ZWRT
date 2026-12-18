@@ -1,0 +1,19 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+
+. /lib/functions/uci-defaults.sh
+
+board_config_update
+
+lan_devs=""
+for dev in /sys/class/net/lan*; do
+	[ -e "$dev" ] || continue
+	lan_devs="${lan_devs:+$lan_devs }${dev##*/}"
+done
+[ -n "$lan_devs" ] || lan_devs="lan1 lan2 lan3 lan4"
+
+ucidef_set_interface_lan "$lan_devs"
+
+board_config_flush
+
+exit 0
