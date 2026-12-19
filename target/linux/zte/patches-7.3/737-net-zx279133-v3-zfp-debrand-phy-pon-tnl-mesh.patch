@@ -204,7 +204,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  #include <linux/bitfield.h>
  #include <linux/capability.h>
  #include <linux/compat.h>
-@@ -11,12 +12,16 @@
+@@ -11,13 +12,16 @@
  #include <linux/miscdevice.h>
  #include <linux/module.h>
  #include <linux/mutex.h>
@@ -217,11 +217,11 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  #include <linux/spi/spi.h>
  #include <linux/uaccess.h>
  #include <linux/unaligned.h>
-+#include <linux/workqueue.h>
+ #include <linux/workqueue.h>
  
  #define ZX201_GPIO_OUT_REG		0x000038
  #define ZX201_GPIO_IN_REG		0x00003c
-@@ -34,9 +39,26 @@
+@@ -35,9 +39,26 @@
  #define ZX201_RJ45_MII_CTRL	0x1fc0000
  #define ZX201_RJ45_PMA_CTRL	0x1840000
  #define ZX201_PCS_CTRL2		0x1c
@@ -248,7 +248,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  
  #define ZX201_MAC_TX_CTRL	0x000
  #define ZX201_MAC_RX_CTRL	0x004
-@@ -76,12 +98,19 @@
+@@ -77,12 +98,19 @@
  #define ZX201_RJ45_UNI_CTRL	0x080054
  #define ZX201_RJ45_PLL_STATUS	0x0800cc
  #define ZX201_RJ45_PLL_LOCK	GENMASK(2, 0)
@@ -268,7 +268,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  
  static int miniolt_serdes = -1;
  module_param(miniolt_serdes, int, 0444);
-@@ -377,6 +406,30 @@
+@@ -535,6 +563,30 @@
  	0x00000000,
  };
  
@@ -299,7 +299,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  static int zx201_prepare_pcs(struct regmap *map, unsigned int pcs_ctrl,
  			     unsigned int mii_ctrl)
  {
-@@ -408,6 +461,109 @@
+@@ -566,6 +618,109 @@
  		return ret;
  	usleep_range(1000, 1200);
  	return regmap_write(map, ctrl, control & ~MDIO_CTRL1_LPOWER);
@@ -409,7 +409,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  }
  
  static int zx201_mac_configure(struct regmap *map, unsigned int base,
-@@ -486,13 +642,76 @@
+@@ -644,13 +799,76 @@
  	return zx201_mac_configure(map, ZX201_INNERPORT_MAC, 0);
  }
  
@@ -488,7 +488,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	if (!node)
  		return -ENODEV;
  	phydev = of_phy_find_device(node);
-@@ -507,7 +726,7 @@
+@@ -665,7 +883,7 @@
  		ret = 0; /* netdev owns PHY init once attached */
  		goto out;
  	}
@@ -497,7 +497,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	ret = phy_init_hw(phydev);
  	if (ret)
  		goto out;
-@@ -521,42 +740,201 @@
+@@ -679,42 +897,201 @@
  	return ret;
  }
  
@@ -720,7 +720,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  }
  
  static void zx201_disable_pon(void *context)
-@@ -741,6 +1119,118 @@
+@@ -897,6 +1274,118 @@
  }
  static DEVICE_ATTR_ADMIN_RO(miniolt_gpon_counters);
  
@@ -839,7 +839,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  static int zx201_rj45_phy_status(struct device *dev, unsigned int *speed,
  				bool *full_duplex)
  {
-@@ -749,7 +1239,7 @@
+@@ -905,7 +1394,7 @@
  	bool link;
  	int ret;
  
@@ -848,7 +848,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	if (!np)
  		return -ENODEV;
  	phydev = of_phy_find_device(np);
-@@ -757,44 +1247,104 @@
+@@ -913,44 +1402,104 @@
  	if (!phydev)
  		return -ENODEV;
  
@@ -984,7 +984,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	ssize_t len;
  	int ret;
  
-@@ -803,13 +1353,20 @@
+@@ -959,13 +1508,20 @@
  		ret = regmap_read(map, ZX201_UNI_RX_STATUS, &cpu_rx);
  	if (!ret)
  		ret = regmap_read(map, ZX201_RJ45_PLL_STATUS, &rj45_pll);
@@ -1011,7 +1011,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	if (ret)
  		return ret;
  	len += sysfs_emit_at(buf, len,
-@@ -870,6 +1427,16 @@
+@@ -1026,6 +1582,16 @@
  
  struct zx201_bus {
  	struct spi_device *spi;
@@ -1028,7 +1028,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	u32 frame_gap_us;
  	bool split_write;
  };
-@@ -1070,8 +1637,152 @@
+@@ -1252,8 +1818,152 @@
  	return devm_gpiochip_add_data(dev, &zg->gc, zg);
  }
  
@@ -1181,7 +1181,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	struct zx201_bus *bus;
  	struct regmap *regmap;
  	unsigned int id;
-@@ -1082,6 +1793,8 @@
+@@ -1264,6 +1974,8 @@
  	if (!bus)
  		return -ENOMEM;
  	bus->spi = spi;
@@ -1190,7 +1190,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	bus->split_write = of_property_read_bool(spi->dev.of_node, "zte,split-write");
  	of_property_read_u32(spi->dev.of_node, "zte,frame-gap-us", &bus->frame_gap_us);
  	if (bus->frame_gap_us > 1000)
-@@ -1090,6 +1803,7 @@
+@@ -1272,6 +1984,7 @@
  	regmap = devm_regmap_init(&spi->dev, NULL, bus, &zx201_regmap_config);
  	if (IS_ERR(regmap))
  		return dev_err_probe(&spi->dev, PTR_ERR(regmap), "regmap setup failed\n");
@@ -1198,7 +1198,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	ret = regmap_read(regmap, ZX201_ID_REG, &id);
  	if (ret)
  		return dev_err_probe(&spi->dev, ret, "chip ID read failed\n");
-@@ -1104,9 +1818,10 @@
+@@ -1286,9 +1999,10 @@
  		dev_info(&spi->dev, "ZX279201 management interface, chip ID %08x\n", id);
  	}
  
@@ -1212,7 +1212,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	ret = devm_add_action_or_reset(&spi->dev, zx201_disable_ports, regmap);
  	if (ret)
  		return ret;
-@@ -1114,11 +1829,32 @@
+@@ -1296,11 +2010,32 @@
  	ret = zx201_configure_cpu_port(regmap);
  	if (ret)
  		return dev_err_probe(&spi->dev, ret, "XMAC0 innerport 10GBASE-R setup failed\n");
