@@ -1147,6 +1147,9 @@ static int extract_from_part_buf(uint8_t *part_buf, size_t part_len,
 	if (!cal_buf && strcmp(jffs2_name, "MT7916_EEPROM.bin") != 0)
 		cal_buf = extract_jffs2_file(part_buf, part_len,
 					     "MT7916_EEPROM.bin", &cal_len);
+	if (!cal_buf && strcmp(jffs2_name, "MT7916_EEPROM_bak.bin") != 0)
+		cal_buf = extract_jffs2_file(part_buf, part_len,
+					     "MT7916_EEPROM_bak.bin", &cal_len);
 
 	if (!cal_buf || cal_len < 4096 || !is_mtk_eeprom_magic(cal_buf, cal_len)) {
 		free(cal_buf);
@@ -1183,6 +1186,8 @@ int main(int argc, char **argv)
 		"wlan",
 		"wlan_ext",
 		"usercfg",
+		"caldata",
+		"parameter tags",
 	};
 	const char *in_path = NULL;
 	const char *param_path = NULL;

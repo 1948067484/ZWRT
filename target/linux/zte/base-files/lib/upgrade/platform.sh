@@ -193,9 +193,9 @@ zte_sr1010_max_do_upgrade() {
 
 zte_onu_check_kernel_slot() {
 	local img="$1"
-	local img_size magic flag0 flag1 fit_total_sz fit_sz aligned_fit
+	local img_size magic flag0 flag1 flag_dcmg150 fit_total_sz fit_sz aligned_fit
 	local fit_ofs fit_magic rootfs_ofs total_sz rootfs_sz
-	local mtd_idx erasesz part_sz max_sz
+	local mtd_idx erasesz part_sz max_sz board
 
 	[ -f "$img" ] || {
 		v "ZTE ONU kernel-slot file not found: $img"
@@ -225,10 +225,22 @@ zte_onu_check_kernel_slot() {
 	rootfs_sz="$(zte_le32 "$img" 27)" || return 1
 	flag1="$(zte_le32 "$img" 67)" || return 1
 
-	[ "$flag0" -eq 1 ] && [ "$flag1" -eq 1 ] || {
-		v "invalid ZTE ONU kernel-slot header flags ($flag0/$flag1)"
+	[ "$flag0" -eq 1 ] || {
+		v "invalid ZTE ONU kernel-slot primary header flag ($flag0)"
 		return 1
 	}
+
+	board="$(zte_board_name)"
+	if [ "$board" = "cmdc,dcmg150" ]; then
+		flag_dcmg150="$(zte_le32 "$img" 83)" || return 1
+		if [ "$flag_dcmg150" -ne 1 ] || [ "$flag1" -ne 0 ]; then
+			v "invalid DCMG150 kernel-slot header flags (0x10c=$flag1 0x14c=$flag_dcmg150)"
+			return 1
+		fi
+	elif [ "$flag1" -ne 1 ]; then
+		v "invalid ZTE ONU kernel-slot header flags ($flag0/$flag1)"
+		return 1
+	fi
 
 	[ "$fit_ofs" -eq 480 ] || {
 		v "invalid ZTE ONU FIT header offset ($fit_ofs)"
