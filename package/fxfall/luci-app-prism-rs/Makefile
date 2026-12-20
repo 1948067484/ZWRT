@@ -65,6 +65,7 @@ define Package/luci-app-prism-rs/install
 		$(1)/usr/libexec/rpcd/* \
 		$(1)/etc/prism-rs/core/concord \
 		$(1)/etc/prism-rs/core/mihomo
+	chmod 0644 $(1)/etc/prism-rs/core/concord.version
 endef
 
 $(eval $(call BuildPackage,luci-app-prism-rs))
