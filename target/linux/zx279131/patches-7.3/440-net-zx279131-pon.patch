@@ -7,7 +7,7 @@ and binds PON RX directly through zx279131_pon.h.
 ---
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279131-pon.c
-@@ -0,0 +1,3132 @@
+@@ -0,0 +1,3140 @@
 +/*
 + * ZTE ZX279131 standalone XPON driver for Linux 7.3
 + *
@@ -2857,6 +2857,14 @@ and binds PON RX directly through zx279131_pon.h.
 +	spin_lock_init(&pon->lock);
 +	mutex_init(&pon->poll_lock);
 +	pon->dev = dev;
++	if (zx131_bosa) {
++		struct i2c_adapter *adap = zx131_get_bosa_adapter(pon);
++
++		if (!adap)
++			return dev_err_probe(dev, -EPROBE_DEFER,
++					     "BOSA i2c adapter not ready\n");
++		i2c_put_adapter(adap);
++	}
 +	dev_info(dev, "probe: start\n");
 +	if (zx131_checkpoint())
 +		return -EIO;
