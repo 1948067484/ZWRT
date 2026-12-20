@@ -1,0 +1,20 @@
+--- a/drivers/mtd/nand/raw/denali.c
++++ b/drivers/mtd/nand/raw/denali.c
+@@ -11,6 +11,7 @@
+ #include <linux/completion.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/interrupt.h>
++#include <linux/irq.h>
+ #include <linux/io.h>
+ #include <linux/log2.h>
+ #include <linux/module.h>
+@@ -1594,6 +1595,9 @@
+ 
+ 	denali_clear_irq_all(denali);
+ 
++	/* ZX279131 GICv3 DT mappings arrive with IRQ_NOREQUEST set. */
++	irq_clear_status_flags(denali->irq, IRQ_NOREQUEST);
++
+ 	ret = devm_request_irq(denali->dev, denali->irq, denali_isr,
+ 			       IRQF_SHARED, DENALI_NAND_NAME, denali);
+ 	if (ret) {
