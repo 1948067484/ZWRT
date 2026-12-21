@@ -27,10 +27,10 @@
 
 ## 支持机型与适配状态
 
-当前主线（`next` 分支）共收录 **30 款** 机型。刷机或选购前请先核对下表中的 **适配状态** 与 **刷机方式**：
+当前主线（`next` 分支）共收录 **31 款** 机型。刷机或选购前请先核对下表中的 **适配状态** 与 **刷机方式**：
 
 - <kbd>🟢 已验证</kbd> **（12 款）**：可刷入闪存长期使用，断电重启配置正常保存，核心有线、光口（或交换机）及 Wi-Fi 均已通过真机测试。
-- <kbd>🟡 部分可用</kbd> **（4 款）**：系统可正常刷入闪存运行，但个别硬件模块尚在修复或有额外编译要求（详见表格说明）。
+- <kbd>🟡 部分可用</kbd> **（5 款）**：系统可正常刷入闪存运行，但个别硬件模块尚在修复或有额外编译要求（详见表格说明）。
 - <kbd>🔵 测试中</kbd> **（7 款）**：已按原厂硬件参数和分区表生成正式刷机包（`sysupgrade.bin`），欢迎有真机的用户反馈测试结果。
 - <kbd>🧪 仅内存版</kbd> **（7 款）**：安全起见暂不生成写闪存刷机包（`IMAGES :=`），默认仅编译出 `initramfs.itb` 内存测试包，供串口 + TFTP 临时引导进系统测试，断电重启即恢复原厂系统。
 
@@ -38,13 +38,15 @@
 > 1. 所有带电话接口的光猫**均不支持电话语音（POTS / VoIP）功能**。
 > 2. 绝大多数光猫首次刷机需要拆机连接 **3.3V TTL 串口**（严禁接 `VCC` 电源脚，严禁擦写原厂校准分区）。动手前请务必先看 **[`docs/flashing/README.md`（刷机安全须知与分区方案说明）](docs/flashing/README.md)**。
 
-### 1. 无线 / 有线路由器（3 款，无光纤口）
+### 1. 无线 / 有线路由器（4 款，无光纤口）
 
 | 机型 | Profile 名称 | 芯片 / 内存 / 闪存 | 网口与无线规格 | 适配状态与说明 | 固件产物与刷机说明 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **中兴 ZXSLC SR1010** | `zte_zxslc-sr1010` | ZX279133 (双核)<br>512M / 128M SPI-NAND | 5× 2.5G 网口 (`RTL8372N`) + USB | <kbd>🟢 已验证</kbd><br>保留原厂双系统分区，支持与原厂固件互相切换 | `sysupgrade.bin` + `initramfs.itb`<br>[双分区直刷教程](docs/flashing/ttl-flash-sr1010.md) |
 | **中兴 ZXSLC SR1010 Max** | `zte_zxslc-sr1010-max` | ZX279133 (双核)<br>512M / 128M SPI-NAND | 5× 2.5G 网口 (`RTL8372N`) + USB | <kbd>🟢 已验证</kbd><br>合并为单系统大空间布局（106M UBI 可用空间，无原厂回退槽） | `sysupgrade.bin` + `initramfs.itb`<br>[单槽扩容刷机教程](docs/flashing/ttl-flash-sr1010.md) |
 | **中兴 问天 BE7200 MAX**<br>*(ZXSLC SR7420)* | `zte_zxslc-sr7420` | ZX279133 (双核)<br>1G / 256M SPI-NAND | 1× 10G SFP+ + 4× 2.5G + USB 3.0 + 双频 **Wi-Fi 7** (`2× QCN6224` MLO) + RGB 灯板 | <kbd>🟡 部分可用</kbd><br>双槽回退、万兆光口与 Wi-Fi 7 AP/MLO 已实测；**自行编译需准备外部引导文件**，2.5G 极限吞吐待补测 | 传入外部文件后出 `sysupgrade.bin`<br>[命令行首刷教程](docs/flashing/ttl-flash-sr7420.md) · [硬件说明](docs/flashing/sr7420.md) |
+
+| **中兴 ZXHN Z500** | `zte_zxhn-z500` (`zx279128`) | ZX279128S (双核 A9)<br>128M / 128M SPI-NAND | 3× 1G 网口 (PPE) + MT7613BE / MT7603E | <kbd>🟡 部分可用</kbd><br>独立 `zx279128` 目标；有线路由/NAT、PPE 流卸载与单文件 `sysupgrade.bin` 已实测；Wi-Fi 驱动已编入待实测 | `sysupgrade.bin` + `initramfs.uImage`<br>[TTL/TFTP 刷机教程](docs/flashing/ttl-flash-zxhn-z500.md) |
 
 ### 2. 纯有线 10G 光猫（10 款，无 Wi-Fi）
 

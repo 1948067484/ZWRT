@@ -1581,6 +1581,9 @@ zmesh_err_t zmesh_wsc_build_m2_cmdu(struct zmesh_wsc_session *sess,
 			}
 		}
 
+		if ((eff_akm & ZMESH_AKM_OPEN) != 0U)
+			eff_pass = "";
+
 		slen = strnlen(eff_ssid, 32U);
 		plen = strnlen(eff_pass, 64U);
 		/* Negotiate SAE against peer M1 AuthTypeFlags (E6-033: OEM R1 agents reject 0x0040/0x0060) */
