@@ -20,6 +20,7 @@ generate_json_config() {
 	local mobility_domain ft_over_ds roam_rssi_2g roam_rssi_5g roam_rssi_threshold
 	local roam_hysteresis roam_cooldown roam_auto_steer roam_force fast_roam_offload
 	local wps_gate_1905 fttr_auto_enroll
+	local ssid_5g psk_5g enc_5g ssid_5gh psk_5gh enc_5gh
 
 	config_get role global role 'controller'
 	config_get bridge global bridge 'br-lan'
@@ -27,6 +28,14 @@ generate_json_config() {
 	config_get psk global passphrase ''
 	[ -z "$psk" ] && config_get psk global key ''
 	config_get enc global encryption 'sae-mixed'
+	config_get ssid_5g global ssid_5g ''
+	config_get psk_5g global passphrase_5g ''
+	[ -z "$psk_5g" ] && config_get psk_5g global key_5g ''
+	config_get enc_5g global encryption_5g ''
+	config_get ssid_5gh global ssid_5gh ''
+	config_get psk_5gh global passphrase_5gh ''
+	[ -z "$psk_5gh" ] && config_get psk_5gh global key_5gh ''
+	config_get enc_5gh global encryption_5gh ''
 	config_get ubus_pass global ubus_pass ''
 	config_get mod_dir global mod_dir '/usr/lib/zmesh/modules'
 	config_get profile_dir global profile_dir '/usr/share/zmesh/profiles'
@@ -85,6 +94,12 @@ generate_json_config() {
   "ssid": "$(json_escape "$ssid")",
   "passphrase": "$(json_escape "$psk")",
   "encryption": "$(json_escape "$enc")",
+  "ssid_5g": "$(json_escape "$ssid_5g")",
+  "passphrase_5g": "$(json_escape "$psk_5g")",
+  "encryption_5g": "$(json_escape "$enc_5g")",
+  "ssid_5gh": "$(json_escape "$ssid_5gh")",
+  "passphrase_5gh": "$(json_escape "$psk_5gh")",
+  "encryption_5gh": "$(json_escape "$enc_5gh")",
   "ubus_pass": "$(json_escape "$ubus_pass")",
   "smart_connect": $smart_connect,
   "mlo_enable": $mlo_enable,

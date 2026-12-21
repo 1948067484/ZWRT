@@ -383,10 +383,40 @@ function ensure_zmeshd(want_en, wait_ready, sync_ssid) {
 		system('/etc/init.d/zmeshd disable >/dev/null 2>&1; /etc/init.d/zmeshd stop >/dev/null 2>&1');
 		return false;
 	}
-	system('/etc/init.d/zmeshd enable >/dev/null 2>&1; /etc/init.d/zmeshd restart >/dev/null 2>&1');
-	let ready = false;
+	let need_restart = true;
+	if (access(SOCK_PATH)) {
+		const cur = call_ctl([ 'dashboard' ]);
+		if (cur.daemon_online) {
+			let same_topo = true;
+			const run_raw = readfile('/var/run/zmesh/zmeshd.json');
+			if (run_raw) {
+				try {
+					const run_cfg = json(run_raw);
+					const uc = cursor();
+					const want_role = uc.get('zmesh', 'global', 'role') || 'controller';
+					const want_br = uc.get('zmesh', 'global', 'bridge') || 'br-lan';
+					if ((run_cfg.role || 'controller') != want_role ||
+					    (run_cfg.bridge || 'br-lan') != want_br)
+						same_topo = false;
+				} catch (e) {
+					same_topo = false;
+				}
+			} else {
+				same_topo = false;
+			}
+			if (same_topo) {
+				system('/etc/init.d/zmeshd enable >/dev/null 2>&1; /etc/init.d/zmeshd reload >/dev/null 2>&1');
+				sleep(150);
+				if (call_ctl([ 'dashboard' ]).daemon_online)
+					need_restart = false;
+			}
+		}
+	}
+	if (need_restart)
+		system('/etc/init.d/zmeshd enable >/dev/null 2>&1; /etc/init.d/zmeshd restart >/dev/null 2>&1');
+	let ready = !need_restart;
 	const tries = wait_ready ? 12 : 6;
-	for (let i = 0; i < tries; i++) {
+	for (let i = 0; !ready && i < tries; i++) {
 		if (access(SOCK_PATH)) {
 			const st = call_ctl([ 'dashboard' ]);
 			if (st.daemon_online) {

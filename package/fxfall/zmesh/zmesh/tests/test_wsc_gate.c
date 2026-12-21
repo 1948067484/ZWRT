@@ -142,7 +142,109 @@ int main(void)
 	assert(wsc_m1_admit(st, m_unk, m_unk, &reason));
 	assert(strcmp(reason, "gate_off") == 0);
 
+	/* 9. #386 split-band SIGHUP JSON load + WSC M1->M2 per-band credential verification
+	 *    + #393 global ubus_pass must NOT set has_explicit=true for passive LLDP peers */
+	{
+		struct zmesh_node_cred cred;
+		const uint8_t ruid[6] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 };
+		uint8_t m1[1024], m2[1536];
+		size_t m1_len = 0U, m2_len = 0U;
+		struct zmesh_cmdu_hdr hdr;
+		struct zmesh_tlv_index tlvs;
+		const struct zmesh_tlv_span *wsc_tlv;
+		struct zmesh_wsc_session *enr = calloc(1U, sizeof(*enr));
+		struct zmesh_wsc_session *reg = calloc(1U, sizeof(*reg));
+		struct zmesh_intent_ir got;
+
+		assert(enr && reg);
+		write_file_str(conf_path,
+			       "{\n"
+			       "  \"ssid\": \"Home-2G\",\n"
+			       "  \"passphrase\": \"pass2g2g\",\n"
+			       "  \"encryption\": \"psk2\",\n"
+			       "  \"smart_connect\": 0,\n"
+			       "  \"ssid_5g\": \"Home-5G\",\n"
+			       "  \"passphrase_5g\": \"pass5g5g\",\n"
+			       "  \"encryption_5g\": \"sae-mixed\",\n"
+			       "  \"ubus_pass\": \"global_secret\"\n"
+			       "}\n");
+		assert(load_json_config(st, conf_path));
+		assert(st->intent.split_band);
+		assert(strcmp(st->intent.ssid_5g, "Home-5G") == 0);
+		assert(strcmp(st->intent.passphrase_5g, "pass5g5g") == 0);
+
+		/* #393 counterproof: global fallback ubus_pass must keep has_explicit=false */
+		assert(host_get_node_cred(st, m_unk, "192.168.1.99", &cred));
+		assert(!cred.has_explicit);
+
+		/* 9a. 5G radio M1 (peer_rf_bands=0x02) -> receives Home-5G / pass5g5g */
+		assert(zmesh_wsc_build_m1_cmdu(enr, m_unk, ruid, 1U, NULL, m1, sizeof(m1), &m1_len) == ZMESH_OK);
+		assert(zmesh_cmdu_parse(m1, m1_len, &hdr, &tlvs) == ZMESH_OK);
+		wsc_tlv = zmesh_tlv_find(&tlvs, ZMESH_TLV_WSC);
+		assert(wsc_tlv && zmesh_wsc_parse_m1_tlv(wsc_tlv->val, wsc_tlv->len, reg) == ZMESH_OK);
+		reg->peer_rf_bands = 0x02U;
+		assert(zmesh_wsc_build_m2_cmdu(reg, ruid, &st->intent, 1U, NULL, m2, sizeof(m2), &m2_len) == ZMESH_OK);
+		assert(zmesh_cmdu_parse(m2, m2_len, &hdr, &tlvs) == ZMESH_OK);
+		wsc_tlv = zmesh_tlv_find(&tlvs, ZMESH_TLV_WSC);
+		memset(&got, 0, sizeof(got));
+		assert(wsc_tlv && zmesh_wsc_parse_m2_tlv(enr, wsc_tlv->val, wsc_tlv->len, &got) == ZMESH_OK);
+		assert(strcmp(got.ssid, "Home-5G") == 0);
+		assert(strcmp(got.passphrase, "pass5g5g") == 0);
+
+		/* 9b. 2.4G radio M1 (peer_rf_bands=0x01) -> receives Home-2G / pass2g2g */
+		memset(enr, 0, sizeof(*enr));
+		memset(reg, 0, sizeof(*reg));
+		assert(zmesh_wsc_build_m1_cmdu(enr, m_unk, ruid, 2U, NULL, m1, sizeof(m1), &m1_len) == ZMESH_OK);
+		assert(zmesh_cmdu_parse(m1, m1_len, &hdr, &tlvs) == ZMESH_OK);
+		wsc_tlv = zmesh_tlv_find(&tlvs, ZMESH_TLV_WSC);
+		assert(wsc_tlv && zmesh_wsc_parse_m1_tlv(wsc_tlv->val, wsc_tlv->len, reg) == ZMESH_OK);
+		reg->peer_rf_bands = 0x01U;
+		assert(zmesh_wsc_build_m2_cmdu(reg, ruid, &st->intent, 2U, NULL, m2, sizeof(m2), &m2_len) == ZMESH_OK);
+		assert(zmesh_cmdu_parse(m2, m2_len, &hdr, &tlvs) == ZMESH_OK);
+		wsc_tlv = zmesh_tlv_find(&tlvs, ZMESH_TLV_WSC);
+		memset(&got, 0, sizeof(got));
+		assert(wsc_tlv && zmesh_wsc_parse_m2_tlv(enr, wsc_tlv->val, wsc_tlv->len, &got) == ZMESH_OK);
+		assert(strcmp(got.ssid, "Home-2G") == 0);
+		assert(strcmp(got.passphrase, "pass2g2g") == 0);
+
+		/* 9c. Combined 0x03 M1 -> safely falls back to primary SSID */
+		memset(enr, 0, sizeof(*enr));
+		memset(reg, 0, sizeof(*reg));
+		assert(zmesh_wsc_build_m1_cmdu(enr, m_unk, ruid, 3U, NULL, m1, sizeof(m1), &m1_len) == ZMESH_OK);
+		assert(zmesh_cmdu_parse(m1, m1_len, &hdr, &tlvs) == ZMESH_OK);
+		wsc_tlv = zmesh_tlv_find(&tlvs, ZMESH_TLV_WSC);
+		assert(wsc_tlv && zmesh_wsc_parse_m1_tlv(wsc_tlv->val, wsc_tlv->len, reg) == ZMESH_OK);
+		reg->peer_rf_bands = 0x03U;
+		assert(zmesh_wsc_build_m2_cmdu(reg, ruid, &st->intent, 3U, NULL, m2, sizeof(m2), &m2_len) == ZMESH_OK);
+		assert(zmesh_cmdu_parse(m2, m2_len, &hdr, &tlvs) == ZMESH_OK);
+		wsc_tlv = zmesh_tlv_find(&tlvs, ZMESH_TLV_WSC);
+		memset(&got, 0, sizeof(got));
+		assert(wsc_tlv && zmesh_wsc_parse_m2_tlv(enr, wsc_tlv->val, wsc_tlv->len, &got) == ZMESH_OK);
+		assert(strcmp(got.ssid, "Home-2G") == 0);
+
+		/* 9d. Toggle Smart Connect ON via SIGHUP -> 5G radio receives unified Home-2G */
+		write_file_str(conf_path, "{\n  \"smart_connect\": 1\n}\n");
+		assert(load_json_config(st, conf_path));
+		assert(!st->intent.split_band);
+		memset(enr, 0, sizeof(*enr));
+		memset(reg, 0, sizeof(*reg));
+		assert(zmesh_wsc_build_m1_cmdu(enr, m_unk, ruid, 4U, NULL, m1, sizeof(m1), &m1_len) == ZMESH_OK);
+		assert(zmesh_cmdu_parse(m1, m1_len, &hdr, &tlvs) == ZMESH_OK);
+		wsc_tlv = zmesh_tlv_find(&tlvs, ZMESH_TLV_WSC);
+		assert(wsc_tlv && zmesh_wsc_parse_m1_tlv(wsc_tlv->val, wsc_tlv->len, reg) == ZMESH_OK);
+		reg->peer_rf_bands = 0x02U;
+		assert(zmesh_wsc_build_m2_cmdu(reg, ruid, &st->intent, 4U, NULL, m2, sizeof(m2), &m2_len) == ZMESH_OK);
+		assert(zmesh_cmdu_parse(m2, m2_len, &hdr, &tlvs) == ZMESH_OK);
+		wsc_tlv = zmesh_tlv_find(&tlvs, ZMESH_TLV_WSC);
+		memset(&got, 0, sizeof(got));
+		assert(wsc_tlv && zmesh_wsc_parse_m2_tlv(enr, wsc_tlv->val, wsc_tlv->len, &got) == ZMESH_OK);
+		assert(strcmp(got.ssid, "Home-2G") == 0);
+
+		free(enr);
+		free(reg);
+	}
+
 	zmeshd_state_free(st);
-	printf("[PASS] WSC M2 enrollment gate (#388): pairing/0600-persist/unbind/trusted-port/stale-FDB/SIGHUP verified\n");
+	printf("[PASS] WSC M2 enrollment gate (#388) + split-band (#386) + ubus_pass guard (#393) verified\n");
 	return 0;
 }
