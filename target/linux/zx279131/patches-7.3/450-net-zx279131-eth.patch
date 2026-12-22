@@ -10,7 +10,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 ---
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279131-eth.c
-@@ -0,0 +1,2706 @@
+@@ -0,0 +1,2746 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE ZX279131 PP/SW + 4x internal GE PHY Ethernet driver.
@@ -181,6 +181,43 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +static inline void zx_sw_wr(struct zx_eth *g, u32 off, u32 val)
 +{
 +	writel(val, g->sw + off);
++}
++
++static int zx_sw_ind_write(struct zx_eth *g, u32 cmd, u32 w0, u32 w1, u32 w2)
++{
++	int i;
++
++	zx_sw_wr(g, 0x1c014, cmd);
++	udelay(30);
++	zx_sw_wr(g, 0x1c024, w2);
++	zx_sw_wr(g, 0x1c020, w1);
++	zx_sw_wr(g, 0x1c01c, w0);
++	udelay(30);
++
++	for (i = 0; i < 200; i++) {
++		if (zx_sw_rd(g, 0x1c018) & 1)
++			return 0;
++		udelay(5);
++	}
++	return -ETIMEDOUT;
++}
++
++static int zx_sw_vlan_init(struct zx_eth *g)
++{
++	u32 v;
++	int ret;
++
++	/*
++	 * Populate the full 4096-entry VLAN table with all switch ports as
++	 * members (port bitmap 0x001fffff).  The default state leaves most
++	 * entries empty, which drops L2 traffic once CPU trapping is disabled.
++	 */
++	for (v = 0; v < 4096; v++) {
++		ret = zx_sw_ind_write(g, 0x01000000u | v, 0x001fffffu, 0, 0);
++		if (ret)
++			return ret;
++	}
++	return 0;
 +}
 +
 +static int zx_wait_pp_bit1(struct zx_eth *g, u32 off, int loops)
@@ -1140,7 +1177,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	zx_sw_wr(g, 0xc000, 0x20000031);
 +	zx_sw_wr(g, 0x4, 0xffffffff);
 +	zx_sw_wr(g, 0x48, 0);
-+	zx_sw_wr(g, 0x230, 0x800);
++	zx_sw_wr(g, 0x230, zx_sw_rd(g, 0x230) & ~0x800u);
 +	v = zx_sw_rd(g, 0x38034);
 +	zx_sw_wr(g, 0x38034, (v & 0x3u) | 4u);
 +	zx_sw_wr(g, 0x30020, 0);
@@ -2569,6 +2606,9 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	}
 +
 +	zx_hw_init(g);
++	ret = zx_sw_vlan_init(g);
++	if (ret)
++		return dev_err_probe(dev, ret, "SW VLAN table init failed\n");
 +
 +	/* Primary NAPI + IRQ (IDM optional IRQ intentionally unused) */
 +	g->dummy = alloc_netdev_dummy(0);
