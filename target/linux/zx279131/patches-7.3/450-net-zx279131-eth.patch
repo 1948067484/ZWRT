@@ -10,7 +10,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 ---
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279131-eth.c
-@@ -0,0 +1,2706 @@
+@@ -0,0 +1,2861 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE ZX279131 PP/SW + 4x internal GE PHY Ethernet driver.
@@ -69,6 +69,8 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +
 +struct zx_eth;
 +struct zx_pp_offload;
++
++static struct zx_eth *zx_eth_global;
 +
 +struct zx_eth_pon_rx_hook {
 +	zx279131_pon_rx_fn fn;
@@ -130,8 +132,8 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +
 +	void *rx_ring;
 +	phys_addr_t rx_ring_phys;
-+	void *rx_aux;
-+	phys_addr_t rx_aux_phys;
++	void *pon_tx_ring;
++	phys_addr_t pon_tx_ring_phys;
 +	void *tx_ring;
 +	phys_addr_t tx_ring_phys;
 +	void *tbl1;
@@ -142,6 +144,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	u32 rxq_tail[16];
 +	u32 tx_prod;
 +	u32 tx_pending;
++	u32 pon_tx_prod;
 +	u32 offload_tx_pending;
 +
 +	bool need_wake_lan;
@@ -157,6 +160,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	u32 bmu_credit;
 +
 +	spinlock_t tx_lock;
++	spinlock_t pon_tx_lock;
 +	spinlock_t bmu_lock;
 +	struct mutex open_lock;
 +
@@ -333,7 +337,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +		zx_sw_wr(g, 0x28294 + (u32)port * 4 + 0x14, 1);
 +}
 +
-+static int zx_bmu_alloc_bp(struct zx_eth *g, u32 min_free)
++static int __zx_bmu_alloc_bp(struct zx_eth *g, u32 min_free)
 +{
 +	u32 avail, v;
 +	int i;
@@ -346,7 +350,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	for (i = 0; i < 2000; i++) {
 +		if (!(zx_pp_rd(g, 0x10014) & 1))
 +			break;
-+		usleep_range(1, 2);
++		udelay(1);
 +	}
 +	if (i == 2000)
 +		return -ETIMEDOUT;
@@ -356,6 +360,17 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	if (!(v & 0x80000000u))
 +		return -ENOSPC;
 +	return (int)(v & 0xffff);
++}
++
++static int zx_bmu_alloc_bp(struct zx_eth *g, u32 min_free)
++{
++	unsigned long flags;
++	int ret;
++
++	spin_lock_irqsave(&g->bmu_lock, flags);
++	ret = __zx_bmu_alloc_bp(g, min_free);
++	spin_unlock_irqrestore(&g->bmu_lock, flags);
++	return ret;
 +}
 +
 +static void zx_bmu_free_bp(struct zx_eth *g, u32 bp, u32 flag)
@@ -1030,15 +1045,17 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	zx_pp_wr(g, 0x18020, 0x40);
 +	zx_pp_wr(g, 0x18024, 0x40);
 +	zx_pp_wr(g, 0x1803c, 0x00400040);
-+	zx_pp_wr(g, 0x18050, (u32)g->rx_aux_phys);
++	zx_pp_wr(g, 0x18050, (u32)g->pon_tx_ring_phys);
 +	zx_pp_wr(g, 0x18060, (u32)g->tx_ring_phys);
 +
 +	memset(g->rx_ring, 0, 0x100000);
-+	memset(g->rx_aux, 0, 0x8000);
++	memset(g->pon_tx_ring, 0, 0x8000);
 +	memset(g->tx_ring, 0, 0x8000);
 +	memset(g->rxq_tail, 0, sizeof(g->rxq_tail));
 +	g->tx_prod = 0;
 +	g->tx_pending = 0;
++	g->pon_tx_prod = zx_pp_rd(g, 0x1805c) &
++				(ZX_ETH_TX_DESC_COUNT - 1);
 +	g->offload_tx_pending = 0;
 +	g->need_wake_lan = false;
 +	g->tx_queue_stopped = false;
@@ -2444,6 +2461,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	INIT_DELAYED_WORK(&g->phy_work, zx_phy_poll_work);
 +	timer_setup(&g->tx_timer, zx_tx_timer_fn, 0);
 +	spin_lock_init(&g->tx_lock);
++	spin_lock_init(&g->pon_tx_lock);
 +	spin_lock_init(&g->bmu_lock);
 +	mutex_init(&g->open_lock);
 +
@@ -2523,8 +2541,8 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +
 +	g->rx_ring = g->rings_va;
 +	g->rx_ring_phys = g->rings_phys;
-+	g->rx_aux = (char *)g->rings_va + 0x100000;
-+	g->rx_aux_phys = g->rings_phys + 0x100000;
++	g->pon_tx_ring = (char *)g->rings_va + 0x100000;
++	g->pon_tx_ring_phys = g->rings_phys + 0x100000;
 +	g->tx_ring = (char *)g->rings_va + 0x108000;
 +	g->tx_ring_phys = g->rings_phys + 0x108000;
 +	g->tbl1 = (char *)g->rings_va + 0x110000;
@@ -2637,6 +2655,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +		g->ports[i] = priv;
 +	}
 +
++	rcu_assign_pointer(zx_eth_global, g);
 +	dev_info(dev,
 +		 "ZX279131 PP/SW Ethernet registered (lan1..lan4, pool=%pa, bmu_en=%u)\n",
 +		 &g->pool_phys, zx_pp_rd(g, 0x10000) & 1);
@@ -2659,6 +2678,8 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	struct zx_eth *g = platform_get_drvdata(pdev);
 +	int i;
 +
++	rcu_assign_pointer(zx_eth_global, NULL);
++	synchronize_rcu();
 +	cancel_delayed_work_sync(&g->phy_work);
 +	timer_delete_sync(&g->tx_timer);
 +	for (i = 0; i < ZX_ETH_PORTS; i++) {
@@ -2674,6 +2695,140 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +		free_netdev(g->dummy);
 +	}
 +}
++
++int zx279131_eth_pon_tx_omci(const u8 *frame, u32 len, u16 gemid)
++{
++	struct zx_tx_desc *d;
++	struct zx_eth *g;
++	dma_addr_t phys;
++	unsigned long flags;
++	u32 idx, maxlen;
++	int bp, ret = 0;
++
++	if (!frame || len < 44 || len > 80)
++		return -EINVAL;
++
++	rcu_read_lock();
++	g = rcu_dereference(zx_eth_global);
++	if (!g) {
++		rcu_read_unlock();
++		return -ENODEV;
++	}
++
++	bp = zx_bmu_alloc_bp(g, ZX_ETH_TX_MIN_FREE);
++	if (bp < 0) {
++		ret = bp;
++		goto out;
++	}
++	if (bp > 0x2fff) {
++		zx_bmu_free_bp(g, (u32)bp, 0);
++		ret = -EIO;
++		goto out;
++	}
++	idx = (u32)bp;
++	memcpy((char *)g->pool_va + ((phys_addr_t)idx << 11) + 0x10,
++	       frame, len);
++	maxlen = max_t(u32, len, 48);
++	if (len < maxlen)
++		memset((char *)g->pool_va + ((phys_addr_t)idx << 11) + 0x10 + len,
++		       0, maxlen - len);
++
++	phys = g->pool_phys + ((phys_addr_t)idx << 11);
++	dma_sync_single_for_device(g->dev, phys, ALIGN(maxlen + 0x10, 64),
++				   DMA_TO_DEVICE);
++
++	spin_lock_irqsave(&g->pon_tx_lock, flags);
++	d = (struct zx_tx_desc *)((char *)g->pon_tx_ring +
++				  (g->pon_tx_prod & (ZX_ETH_TX_DESC_COUNT - 1)) *
++				  ZX_ETH_TX_DESC_SIZE);
++	d->dw0 = 0x01c0000000008000ULL;
++	d->bp = (idx << 16) | (gemid & 0xffff);
++	d->ctrl = 0x20002023u | ((len & 0x7fff) << 15);
++	d->dw2 = 0;
++	d->dw3 = 4;
++	g->pon_tx_prod++;
++	dsb(st);
++	zx_pp_wr(g, 0x18054, 1);
++	spin_unlock_irqrestore(&g->pon_tx_lock, flags);
++out:
++	rcu_read_unlock();
++	return ret;
++}
++EXPORT_SYMBOL_GPL(zx279131_eth_pon_tx_omci);
++
++int zx279131_eth_pon_tx_gem(struct sk_buff *skb, u16 gemid, u8 tcont_slot,
++			    u8 prio)
++{
++	struct zx_tx_desc *d;
++	struct zx_eth *g;
++	dma_addr_t phys;
++	unsigned long flags;
++	u32 len, maxlen, w1;
++	u8 *buf;
++	int bp, ret = 0;
++
++	if (!skb)
++		return -EINVAL;
++	len = skb->len;
++	if (len < 14 || len > ZX_ETH_MAX_FRAME)
++		return -EINVAL;
++
++	rcu_read_lock();
++	g = rcu_dereference(zx_eth_global);
++	if (!g) {
++		rcu_read_unlock();
++		return -ENODEV;
++	}
++
++	bp = zx_bmu_alloc_bp(g, ZX_ETH_TX_MIN_FREE);
++	if (bp < 0) {
++		ret = bp;
++		goto out;
++	}
++	if (bp > 0x2fff) {
++		zx_bmu_free_bp(g, (u32)bp, 0);
++		ret = -EIO;
++		goto out;
++	}
++	buf = (u8 *)g->pool_va + ((phys_addr_t)bp << 11) + 0x10;
++	if (skb_copy_bits(skb, 0, buf, len) < 0) {
++		zx_bmu_free_bp(g, (u32)bp, 0);
++		ret = -EFAULT;
++		goto out;
++	}
++	maxlen = max_t(u32, len, 64);
++	if (len < maxlen)
++		memset(buf + len, 0, maxlen - len);
++
++	phys = g->pool_phys + ((phys_addr_t)bp << 11);
++	dma_sync_single_for_device(g->dev, phys, ALIGN(maxlen + 0x10, 64),
++				   DMA_TO_DEVICE);
++
++	w1 = ((((u32)tcont_slot & 0xffu) << 3) | ((u32)prio & 7u)) & 0xffu;
++	w1 <<= 22;
++	if (is_broadcast_ether_addr(buf))
++		w1 |= 0x40000000u;
++	else if (buf[0] & 1)
++		w1 |= 0x80000000u;
++
++	spin_lock_irqsave(&g->pon_tx_lock, flags);
++	d = (struct zx_tx_desc *)((char *)g->pon_tx_ring +
++				  (g->pon_tx_prod & (ZX_ETH_TX_DESC_COUNT - 1)) *
++				  ZX_ETH_TX_DESC_SIZE);
++	d->dw0 = 0x00008000ULL | ((u64)w1 << 32);
++	d->bp = ((u32)bp << 16) | (gemid & 0xffff);
++	d->ctrl = ((len & 0x7fff) << 15) | 0x20002021u;
++	d->dw2 = 0;
++	d->dw3 = 4;
++	g->pon_tx_prod++;
++	dsb(st);
++	zx_pp_wr(g, 0x18054, 1);
++	spin_unlock_irqrestore(&g->pon_tx_lock, flags);
++out:
++	rcu_read_unlock();
++	return ret;
++}
++EXPORT_SYMBOL_GPL(zx279131_eth_pon_tx_gem);
 +
 +int zx279131_eth_register_pon_rx(zx279131_pon_rx_fn fn, void *ctx)
 +{
