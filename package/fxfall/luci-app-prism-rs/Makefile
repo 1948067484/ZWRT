@@ -1,8 +1,8 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-prism-rs
-PKG_VERSION:=52
-PKG_RELEASE:=101
+PKG_VERSION:=2.0.0
+PKG_RELEASE:=100
 PKG_LICENSE:=GPL-2.0
 
 include $(INCLUDE_DIR)/package.mk
@@ -20,10 +20,10 @@ define Package/luci-app-prism-rs
 endef
 
 define Package/luci-app-prism-rs/description
-  Prism RS (luci-app-prism-rs 52-r101, WZFX build): LuCI front-end and
-  routing controller for the bundled concord core (aarch64, statically
-  linked). Ships as a prebuilt OpenWrt apk v3 package; the APK payload is
-  unpacked at build time and repackaged as a normal OpenWrt package.
+  Prism RS (luci-app-prism-rs 2.0.0-r100, WZFX build): LuCI front-end and
+  routing controller for the bundled concord core (aarch64 musl). Ships as a
+  prebuilt OpenWrt apk v3 package; the APK payload is unpacked at build
+  time and repackaged as a normal OpenWrt package.
 endef
 
 # 预编译 APK 是 Alpine/OpenWrt apk-tools v3 (ADB) 格式，宿主 apk-tools 版本
@@ -31,14 +31,10 @@ endef
 define Build/Prepare
 	rm -rf $(PKG_BUILD_DIR)
 	mkdir -p $(PKG_BUILD_DIR)
-	python3 ./unpack-apk-v3.py ./files/luci-app-prism-rs-52-r101-WZFX.apk $(PKG_BUILD_DIR)/root
+	python3 ./unpack-apk-v3.py ./files/Prism-RS-WZFX-2.0.0-r100.apk $(PKG_BUILD_DIR)/root
 endef
 
 define Build/Compile
-endef
-
-define Package/luci-app-prism-rs/conffiles
-/etc/config/rs_selfproxy_detect
 endef
 
 define Package/luci-app-prism-rs/postinst
@@ -60,9 +56,9 @@ define Package/luci-app-prism-rs/install
 		$(1)/etc/init.d/* \
 		$(1)/etc/hotplug.d/net/96-prism-rs \
 		$(1)/etc/uci-defaults/99-prism-rs-defaults \
-		$(1)/usr/bin/rs-selfproxy-detect.sh \
 		$(1)/usr/libexec/prism-rs/* \
 		$(1)/usr/libexec/rpcd/* \
+		$(1)/lib/upgrade/prism-rs.sh \
 		$(1)/etc/prism-rs/core/concord \
 		$(1)/etc/prism-rs/core/mihomo
 	chmod 0644 $(1)/etc/prism-rs/core/concord.version
