@@ -31,6 +31,7 @@ start() {
 	if [ "$auto_calibrate" = "1" ] && [ -x /usr/sbin/gn28l95-cal ] && [ -d /etc/pon-calib ]; then
 		if /usr/sbin/gn28l95-cal loadbq /etc/pon-calib >/dev/null 2>&1; then
 			touch "$CALIB_FLAG"
+			sleep 5
 		else
 			logger -t zx279131-pon "gn28l95-cal loadbq failed"
 		fi
