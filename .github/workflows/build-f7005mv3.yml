@@ -1,0 +1,278 @@
+name: Build ImmortalWrt (ZTE F7005MV3)
+
+on:
+  workflow_dispatch:
+    inputs:
+      extra_config:
+        description: "追加到 .config 的配置行（可留空）"
+        required: false
+        default: ""
+        type: string
+      publish_release:
+        description: "构建完成后自动发布 GitHub Release"
+        required: false
+        default: true
+        type: boolean
+      release_tag:
+        description: "Release 标签（留空则自动使用 f7005mv3-<运行编号>）"
+        required: false
+        default: ""
+        type: string
+  push:
+    tags:
+      - "f7005mv3-*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: immortalwrt-f7005mv3-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      EXTRA: ${{ github.event.inputs.extra_config }}
+      RELEASE_TAG: ${{ (github.event_name == 'push' && github.ref_name) || (github.event.inputs.release_tag != '' && github.event.inputs.release_tag) || format('f7005mv3-{0}-{1}', github.run_number, github.run_attempt) }}
+      # ccache 默认上限 5G，加上 dl 缓存会顶到 GitHub 10G 仓库配额；限到 2G
+      CCACHE_MAXSIZE: 2G
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: 释放磁盘空间
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: false
+
+      - name: 环境检查
+        run: |
+          df -h /
+          nproc
+          free -h
+
+      - name: 安装编译依赖
+        shell: bash
+        run: |
+          sudo apt-get update
+          PKGS=(
+            build-essential bison flex gettext texinfo libncurses-dev
+            unzip rsync bc scons python3 python3-pip python3-setuptools
+            python3-ply python3-pyelftools python3-docutils python3-dev
+            git subversion libssl-dev libelf-dev libltdl-dev libtool
+            autoconf automake pkg-config gawk gperf wget cpio patch
+            device-tree-compiler ccache ecj fastjar libglib2.0-dev
+            libgmp3-dev libmpc-dev libmpfr-dev zlib1g-dev libyaml-dev
+            swig xmlto help2man intltool squashfs-tools zstd lz4 xz-utils
+            file vim-common upx-ucl lrzsz genisoimage qemu-utils re2c
+            haveged antlr3 asciidoc ack dwarves clang lld llvm ninja-build cmake
+          )
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${PKGS[@]}" || {
+            echo "批量安装失败，逐个重试"
+            for p in "${PKGS[@]}"; do
+              sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$p" || echo "missing: $p"
+            done
+          }
+
+      - name: 缓存下载目录
+        uses: actions/cache@v4
+        with:
+          path: dl
+          key: dl-${{ hashFiles('feeds.conf.default') }}
+          restore-keys: |
+            dl-
+
+      - name: 缓存 ccache
+        uses: actions/cache@v4
+        with:
+          # OpenWrt rules.mk 默认 CCACHE_DIR=$(TOPDIR)/.ccache，不是 ~/.ccache
+          path: .ccache
+          key: ccache-f7005mv3-${{ github.run_id }}
+          restore-keys: |
+            ccache-f7005mv3-
+
+      - name: 更新并安装 feeds
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: 生成 .config（F7005MV3）
+        run: |
+          {
+            echo "CONFIG_TARGET_zte=y"
+            echo "CONFIG_TARGET_zte_zx279133=y"
+            echo "CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7005mv3=y"
+            echo "CONFIG_TARGET_ROOTFS_SQUASHFS=y"
+            echo "CONFIG_TARGET_ROOTFS_INITRAMFS=y"
+            # CONFIG_CCACHE 的提示依赖 DEVEL（config/Config-devel.in: bool "Use ccache" if DEVEL），
+            # 不设 DEVEL 时 make defconfig 会把它清掉，.ccache 目录根本不会生成
+            echo "CONFIG_DEVEL=y"
+            echo "CONFIG_CCACHE=y"
+
+            # F7005MV3 是纯有线 XG-PON ONU，没有 WiFi；不启用 11ac/11ax、mt76、wpad
+            # 与无线校准包，避免把不需要的无线栈塞进 16 MiB kernel 槽。
+            echo "CONFIG_PACKAGE_kmod-zte-npu=y"
+
+            # Prism RS（concord 内核，预编译 apk 集成）；SB(sing-box 版) 已停用
+            echo "CONFIG_PACKAGE_luci-app-prism-rs=y"
+            echo "# CONFIG_PACKAGE_luci-app-prism-sb is not set"
+            echo "# CONFIG_PACKAGE_sing-box-zte-core is not set"
+            # Prism RS hybrid TPROXY 需要 nft_socket / nft_tproxy
+            echo "CONFIG_PACKAGE_kmod-nft-tproxy=y"
+            echo "CONFIG_PACKAGE_kmod-nft-socket=y"
+            echo "# CONFIG_PACKAGE_luci-app-prism is not set"
+
+            # 网络工具：Wake-on-LAN 与 DDNS-Go
+            echo "CONFIG_PACKAGE_etherwake=y"
+            echo "CONFIG_PACKAGE_luci-app-wol=y"
+            echo "CONFIG_PACKAGE_luci-i18n-wol-zh-cn=y"
+            echo "CONFIG_PACKAGE_ddns-go=y"
+            echo "CONFIG_PACKAGE_luci-app-ddns-go=y"
+            echo "CONFIG_PACKAGE_luci-i18n-ddns-go-zh-cn=y"
+
+            # 避免任何无线栈被顺手拉进来
+            echo "# CONFIG_PACKAGE_kmod-mt7915e is not set"
+            echo "# CONFIG_PACKAGE_kmod-mt7916-firmware is not set"
+            echo "# CONFIG_PACKAGE_kmod-mt76 is not set"
+          } > .config
+
+          # extra_config 追加到末尾；拦住已停用或会把无线栈拉回来的配置
+          if [ -n "${EXTRA}" ]; then
+            if printf '%s\n' "${EXTRA}" | grep -qE '^CONFIG_PACKAGE_(kmod-zte-mt7916-mtwifi|luci-app-zte-mtwifi|luci-i18n-zte-mtwifi-zh-cn|luci-app-prism-sb|sing-box-zte-core)=y'; then
+              echo "错误：extra_config 包含已停用/不适用于 F7005MV3 的无线或 Prism SB 配置"
+              exit 1
+            fi
+            printf '%s\n' "${EXTRA}" >> .config
+          fi
+
+          make defconfig
+
+          # 关键：设备符号必须带 zte_ 前缀
+          grep -q "CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7005mv3=y" .config \
+            || { echo "F7005MV3 profile 未生效，检查 target/board 配置"; exit 1; }
+
+          for pkg in kmod-zte-npu luci-app-prism-rs kmod-nft-tproxy kmod-nft-socket etherwake luci-app-wol ddns-go luci-app-ddns-go; do
+            grep -q "CONFIG_PACKAGE_${pkg}=y" .config \
+              || { echo "缺少关键包: ${pkg}"; exit 1; }
+          done
+
+          # Prism RS 与 mihomo 版 Prism 会争用 TUN/端口/nftables，不能同时启用
+          if grep -q "CONFIG_PACKAGE_luci-app-prism=y" .config; then
+            echo "错误：luci-app-prism 与 luci-app-prism-rs 不能同时启用"
+            exit 1
+          fi
+
+          # SB 已停用：确认旧组件没有被配置或依赖重新拉回固件
+          for pkg in luci-app-prism-sb sing-box-zte-core; do
+            if grep -q "CONFIG_PACKAGE_${pkg}=y" .config; then
+              echo "错误：${pkg} 已停用，不应再编进固件"
+              exit 1
+            fi
+          done
+
+          echo "=== 关键包配置 ==="
+          grep -E "CONFIG_PACKAGE_(luci-app-prism-rs|luci-app-prism-sb|sing-box-zte-core|kmod-zte-npu|etherwake|luci-app-wol|ddns-go)" .config || true
+
+      - name: 预下载源码包
+        run: make download -j"$(nproc)" || make download -j1
+
+      - name: 编译固件
+        run: |
+          set -o pipefail
+          make -j"$(nproc)" 2>&1 | tee build.log
+
+      - name: 上传构建日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-f7005mv3
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: 校验 F7005MV3 产物
+        if: success()
+        run: |
+          echo "=== 检查镜像 manifest 中的关键包 ==="
+          MANIFEST=$(find bin/targets/zte/zx279133 -maxdepth 1 -name '*.manifest' | head -n 1)
+          if [ -n "${MANIFEST}" ]; then
+            grep -E '^(luci-app-prism-rs|luci-app-prism-sb|sing-box-zte-core|kmod-zte-npu)' "${MANIFEST}" || true
+            grep -q '^luci-app-prism-rs ' "${MANIFEST}" \
+              || { echo "manifest 中没有 luci-app-prism-rs"; exit 1; }
+            if grep -qE '^(luci-app-prism-sb|sing-box-zte-core) ' "${MANIFEST}"; then
+              echo "错误：manifest 中仍含已停用的 Prism SB 组件"
+              exit 1
+            fi
+            if grep -qE '^(kmod-mt7915e|kmod-mt7916-firmware|wpad-openssl) ' "${MANIFEST}"; then
+              echo "错误：F7005MV3 无 WiFi，manifest 中不应出现无线包"
+              exit 1
+            fi
+          else
+            echo "未生成 manifest，跳过包清单检查"
+          fi
+          ls -lh bin/targets/zte/zx279133/
+
+      - name: 收集固件
+        if: success()
+        run: |
+          mkdir -p out
+          find bin/targets/zte/zx279133 -maxdepth 1 -type f \
+            \( -name "*.bin" -o -name "*.itb" -o -name "*.tar" -o -name "sha256sums" -o -name "*.manifest" \) \
+            -exec cp -v {} out/ \;
+          ls -lh out
+
+      - name: 生成校验和与整合包
+        if: success()
+        run: |
+          cd out
+          TAG_SAFE=$(printf '%s' "${RELEASE_TAG}" | tr '/ ' '--')
+          TARBALL="immortalwrt-zte-f7005mv3-${TAG_SAFE}.tar.gz"
+          rm -f "$TARBALL" SHA256SUMS sha256sums
+          tar --exclude="SHA256SUMS" --exclude="sha256sums" -czf "$RUNNER_TEMP/$TARBALL" .
+          mv "$RUNNER_TEMP/$TARBALL" "$TARBALL"
+          find . -maxdepth 1 -type f ! -name 'SHA256SUMS' ! -name 'sha256sums' -print0 | sort -z | xargs -0 sha256sum > sha256sums
+          echo "=== 发布文件 ==="
+          ls -lh
+
+      - name: 上传固件
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: immortalwrt-zte-f7005mv3
+          path: out/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 发布 GitHub Release
+        if: success() && (github.event_name == 'push' || github.event.inputs.publish_release == 'true')
+        uses: softprops/action-gh-release@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          tag_name: ${{ env.RELEASE_TAG }}
+          target_commitish: ${{ github.sha }}
+          name: ImmortalWrt F7005MV3 ${{ env.RELEASE_TAG }}
+          body: |
+            ZTE ZXHN F7005MV3 ImmortalWrt 自动构建
+
+            - Commit: `${{ github.sha }}`
+            - Actions Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+            - 适用布局: F7005MV3 新分区（kernel 16 MiB @0x700000 / ubi 233 MiB @0x1700000）
+            - 无无线: F7005MV3 为纯有线 XG-PON ONU，未编入 mt76/wpad
+            - 代理插件: luci-app-prism-rs 2.0.0-r106（concord 内核，已去掉 Prism SB）
+            - 包含: squashfs 固件、initramfs、manifest、sha256sums
+
+            请在刷机前核对机型与分区，并保留原厂备份。
+          files: out/*
+          generate_release_notes: false
+          draft: false
+          prerelease: false
