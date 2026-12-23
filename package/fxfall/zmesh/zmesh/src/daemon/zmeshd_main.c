@@ -860,6 +860,21 @@ static int find_node_idx(const struct zmeshd_state *st, const uint8_t al_mac[6])
 	return -1;
 }
 
+/*
+ * Forget what FT state node idx was last sent. zmeshd_reconcile_ft_state()
+ * only sends FT_CONFIG when the wanted state differs from this cache, so it
+ * must be cleared whenever the node may have lost the FT settings: a WSC M2
+ * (an agent that reboots or re-enrols applies the M2 with 11r off, as M2 has
+ * no 11r attribute), an agent dropping offline, or a fresh slot.
+ */
+static void ft_push_forget(struct zmeshd_state *st, size_t idx)
+{
+	if (!st || idx >= ZMESH_MAX_NODES)
+		return;
+	st->node_ft_pushed[idx] = -1;
+	st->node_ft_mdid[idx]   = 0U;
+}
+
 static int find_node_idx_by_host(const struct zmeshd_state *st, const char *host_str)
 {
 	size_t i;
@@ -1214,6 +1229,7 @@ static int upsert_node_idx(struct zmeshd_state *st,
 	st->nodes[st->node_count].last_seen_ms = zmesh_mono_ms();
 	st->node_client_cnt[st->node_count] = 0U;
 	memset(&st->node_renew[st->node_count], 0, sizeof(st->node_renew[0]));
+	ft_push_forget(st, st->node_count);
 	if (is_new_out)
 		*is_new_out = true;
 	return (int)(st->node_count++);
@@ -1490,6 +1506,7 @@ static struct zmesh_node_ir *host_find_or_add_node(void *host_ctx,
 	nd->last_seen_ms = zmesh_mono_ms();
 	st->node_client_cnt[st->node_count] = 0U;
 	memset(&st->node_renew[st->node_count], 0, sizeof(st->node_renew[0]));
+	ft_push_forget(st, st->node_count);
 	st->node_count++;
 	return nd;
 }
@@ -3462,6 +3479,13 @@ static void age_nodes(struct zmeshd_state *st, uint64_t now_ms)
 		    now_ms > st->nodes[i].last_seen_ms &&
 		    now_ms - st->nodes[i].last_seen_ms > ZMESH_NODE_TIMEOUT_MS) {
 			st->nodes[i].online = false;
+			/*
+			 * An OpenWrt node keeps its settings in UCI. Sending FT
+			 * again would write the whole Wi-Fi profile there and
+			 * restart its Wi-Fi.
+			 */
+			if (strcmp(st->nodes[i].proto_id, "owrt_ubus") != 0)
+				ft_push_forget(st, i);
 		}
 	}
 }
@@ -3501,6 +3525,12 @@ static void send_periodic_discovery(struct zmeshd_state *st)
 		(void)zmeshd_net_send_l2(&st->net, ZMESH_1905_MCAST_MAC,
 					 ZMESH_ETH_P_1905, buf, len);
 	}
+}
+
+/* Is there a Wi-Fi profile to hand out? Not on a unit nobody has set up. */
+static bool profile_is_set(const struct zmeshd_state *st)
+{
+	return st->intent.passphrase[0] != '\0' || strcmp(st->intent.ssid, "ZMesh") != 0;
 }
 
 #ifndef ZMESH_NO_WSC
@@ -3971,9 +4001,9 @@ static void renew_note_m2(struct zmeshd_state *st, int idx, uint8_t bands)
 }
 
 /*
- * An M2 for @bands went out to node widx: count it and ask for the topology.
- * Whether the M2 arrived is not known: asking again after a lost one is up to
- * the agent.
+ * An M2 for @bands went out to node widx: count it, send FT again (the agent
+ * applies the M2 with 11r off) and ask for the topology. Whether the M2
+ * arrived is not known: asking again after a lost one is up to the agent.
  */
 static void wsc_m2_sent(struct zmeshd_state *st, const uint8_t src_mac[6], int widx,
 			uint8_t bands)
@@ -3987,6 +4017,8 @@ static void wsc_m2_sent(struct zmeshd_state *st, const uint8_t src_mac[6], int w
 	if (sidx >= 0 && widx != sidx)
 		renew_note_m2(st, widx, ZMESH_RENEW_BANDS);
 	renew_note_m2(st, sidx >= 0 ? sidx : widx, bands);
+	if (widx >= 0)
+		ft_push_forget(st, (size_t)widx);
 	if (zmesh_1905_build_topo_query(txbuf, sizeof(st->tx_frag_buf),
 					&txlen, ++st->mid_seq) == ZMESH_OK)
 		(void)zmeshd_net_send_l2(&st->net, src_mac, ZMESH_ETH_P_1905,
@@ -4034,6 +4066,17 @@ static void handle_rx_wsc_m1(struct zmeshd_state *st, const uint8_t src_mac[6],
 		(void)snprintf(st->rx_wnode.serial_number, sizeof(st->rx_wnode.serial_number),
 			       "%s", st->wsc_sess.peer_serial);
 	widx = upsert_node_idx(st, &st->rx_wnode, NULL);
+	/*
+	 * An M2 with the untouched profile would open a network "ZMesh" on the
+	 * agent, bridged into this LAN. Once a profile is set, renew_tick() asks
+	 * the node for a new M1.
+	 */
+	if (!profile_is_set(st)) {
+		fprintf(stderr, "zmeshd: WSC M1 from %02x:%02x:%02x:%02x:%02x:%02x not answered, no Wi-Fi profile set\n",
+			src_mac[0], src_mac[1], src_mac[2], src_mac[3], src_mac[4], src_mac[5]);
+		zmesh_wsc_session_clear(&st->wsc_sess);
+		return;
+	}
 	/* Stock ZTE runs WSC per band; other agents answer any Renew for all radios */
 	if ((st->wsc_sess.peer_rf_bands == ZMESH_RENEW_2G ||
 	     st->wsc_sess.peer_rf_bands == ZMESH_RENEW_5G) && wsc_peer_is_zte(st, src_mac, tlvs))
@@ -4527,6 +4570,12 @@ static const char *err_to_str(zmesh_err_t rc)
 	}
 }
 
+/*
+ * role=auto: nothing resolves it to controller or agent. The 1905 registrar
+ * parts (Search and WSC M1 answers, topology and telemetry polling) only run
+ * on role=controller, so such a unit sends no Renew either: agents would pin
+ * it as their controller and send M1s nobody answers.
+ */
 static bool send_autocfg_renew(struct zmeshd_state *st, const uint8_t dst_mac[6], uint8_t rf)
 {
 	static const uint8_t bands[2] = { ZMESH_1905_BAND_24G, ZMESH_1905_BAND_5G };
@@ -4536,7 +4585,7 @@ static bool send_autocfg_renew(struct zmeshd_state *st, const uint8_t dst_mac[6]
 	size_t i;
 	bool ok = false;
 
-	if (!st || st->role == ZMESH_ROLE_AGENT || st->net.l2_fd < 0)
+	if (!st || st->role != ZMESH_ROLE_CONTROLLER || st->net.l2_fd < 0)
 		return false;
 	for (i = 0U; i < 2U; ++i) {
 		if ((rf & rf_bit[i]) == 0U)
@@ -4561,12 +4610,6 @@ static bool broadcast_autocfg_renew(struct zmeshd_state *st)
 }
 
 #ifndef ZMESH_NO_WSC
-/* Is there a Wi-Fi profile to hand out? Not on a unit nobody has set up. */
-static bool profile_is_set(const struct zmeshd_state *st)
-{
-	return st->intent.passphrase[0] != '\0' || strcmp(st->intent.ssid, "ZMesh") != 0;
-}
-
 /*
  * The Wi-Fi profile was loaded or synced: when the names, keys or encryption
  * are not the ones from before, every node has to fetch them again. Guest,
@@ -4697,7 +4740,7 @@ static void rpc_handle_status(struct zmeshd_state *st, char *resp, size_t resp_s
 		       "\"modules_loaded\":%zu,\"profiles_loaded\":%zu,"
 		       "\"zmesh_ext_loaded\":%s,\"zmesh_agent_status\":\"wip\","
 		       "\"pair_mode\":\"%s\",\"pair_remaining\":%u,"
-		       "\"ssid\":\"%.32s\",\"roam_events\":%llu,"
+		       "\"ssid\":\"%s\",\"roam_events\":%llu,"
 		       "\"roam_stats\":{\"total\":%llu,\"hooks_executed\":%llu,"
 		       "\"reactive_migrations\":%llu,\"npu_roam_flushes\":%llu,"
 		       "\"fdb_flushes\":%llu,\"rarp_sent\":%llu,"
@@ -4819,7 +4862,9 @@ static void rpc_handle_sync(struct zmeshd_state *st, const char *req, char *resp
 		}
 		if (zmeshd_ir_exec_action(&st->ir, &host, &st->nodes[i], &sync_act) == ZMESH_OK)
 			node_sent = true;
-		if (zmeshd_ir_lower_intent(&st->ir, &st->nodes[i], &st->intent, &st->rpc_tx) == ZMESH_OK) {
+		/* LuCI syncs also when it binds a node or changes the ACL */
+		if (profile_is_set(st) &&
+		    zmeshd_ir_lower_intent(&st->ir, &st->nodes[i], &st->intent, &st->rpc_tx) == ZMESH_OK) {
 			if (zmeshd_net_send_l2(&st->net, st->rpc_tx.dst_mac, st->rpc_tx.ethertype,
 					       st->rpc_tx.buf, st->rpc_tx.len) == ZMESH_OK)
 				node_sent = true;
@@ -5793,7 +5838,9 @@ static void zmeshd_state_free(struct zmeshd_state *st)
 	zmeshd_local_hapd_close(&st->local_hapd);
 	zmeshd_datapath_close(&st->dp);
 	zmeshd_net_close(&st->net);
+#ifndef ZMESH_NO_WSC
 	zmesh_wsc_session_clear(&st->wsc_sess);
+#endif
 	zmesh_wipe_secret(st->default_pass, sizeof(st->default_pass));
 	zmesh_wipe_secret(st->creds, sizeof(st->creds));
 	zmeshd_ir_destroy(&st->ir);
@@ -5932,7 +5979,7 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
-	if (st->role != ZMESH_ROLE_AGENT &&
+	if (st->role == ZMESH_ROLE_CONTROLLER &&
 	    (st->intent.passphrase[0] != '\0' || strcmp(st->intent.ssid, "ZMesh") != 0))
 		(void)broadcast_autocfg_renew(st);
 #ifndef ZMESH_NO_WSC
