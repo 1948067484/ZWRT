@@ -10,7 +10,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 ---
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279131-eth.c
-@@ -0,0 +1,3076 @@
+@@ -0,0 +1,3188 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE ZX279131 PP/SW + 4x internal GE PHY Ethernet driver.
@@ -1606,6 +1606,108 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	return zx_pp_cla_wait_ready(g);
 +}
 +
++#define ZX_PP_CLA_HASH_SLOTS		0x400
++#define ZX_PP_CLA_HASH_SPECIAL_SLOTS	8
++#define ZX_PP_CLA_HASH_MAX		0x407
++
++/*
++ * The CLA internal hash table is not a flat 1024-entry SRAM.  The vendor
++ * cla_set_hash_table() maps a virtual slot 0..0x3ff into one of eight
++ * physical sub-tables per bank (opcodes 2..5/0x14..0x17 for bank 0 and
++ * 0xa..0xd/0x18..0x1b for bank 1), plus a shared special-table window
++ * (opcode 0x12, slots 0..7 on bank 0 and 8..15 on bank 1).
++ */
++static int zx_pp_cla_hash_map(u32 idx, u8 bank, u32 *opc, u32 *slot)
++{
++	if (idx >= ZX_PP_CLA_HASH_SLOTS) {
++		if (idx > ZX_PP_CLA_HASH_MAX)
++			return -EINVAL;
++		*opc = 0x12;
++		*slot = (idx - ZX_PP_CLA_HASH_SLOTS) + (bank ? 8 : 0);
++		return 0;
++	}
++
++	if (!bank) {
++		if (idx < 0x100) {
++			*opc = 2;
++			*slot = idx;
++		} else if (idx < 0x200) {
++			*opc = 3;
++			*slot = idx - 0x100;
++		} else if (idx < 0x280) {
++			*opc = 4;
++			*slot = idx - 0x200;
++		} else if (idx < 0x300) {
++			*opc = 5;
++			*slot = idx - 0x280;
++		} else if (idx < 0x340) {
++			*opc = 0x14;
++			*slot = idx - 0x300;
++		} else if (idx < 0x380) {
++			*opc = 0x15;
++			*slot = idx - 0x340;
++		} else if (idx < 0x3c0) {
++			*opc = 0x16;
++			*slot = idx - 0x380;
++		} else {
++			*opc = 0x17;
++			*slot = idx - 0x3c0;
++		}
++	} else {
++		if (idx < 0x100) {
++			*opc = 0xa;
++			*slot = idx;
++		} else if (idx < 0x200) {
++			*opc = 0xb;
++			*slot = idx - 0x100;
++		} else if (idx < 0x280) {
++			*opc = 0xc;
++			*slot = idx - 0x200;
++		} else if (idx < 0x300) {
++			*opc = 0xd;
++			*slot = idx - 0x280;
++		} else if (idx < 0x340) {
++			*opc = 0x18;
++			*slot = idx - 0x300;
++		} else if (idx < 0x380) {
++			*opc = 0x19;
++			*slot = idx - 0x340;
++		} else if (idx < 0x3c0) {
++			*opc = 0x1a;
++			*slot = idx - 0x380;
++		} else {
++			*opc = 0x1b;
++			*slot = idx - 0x3c0;
++		}
++	}
++	return 0;
++}
++
++static int zx_pp_cla_hash_write(struct zx_eth *g, u8 bank, u32 idx,
++				const u32 *data, int nwords)
++{
++	u32 opc, slot;
++	int ret;
++
++	ret = zx_pp_cla_hash_map(idx, bank, &opc, &slot);
++	if (ret)
++		return ret;
++	return zx_pp_cla_write_words(g, opc, slot, data, nwords);
++}
++
++static int zx_pp_cla_hash_read(struct zx_eth *g, u8 bank, u32 idx,
++			       u32 *data, int nwords)
++{
++	u32 opc, slot;
++	int ret;
++
++	ret = zx_pp_cla_hash_map(idx, bank, &opc, &slot);
++	if (ret)
++		return ret;
++	/* bit 27 is the read flag in the CLA indirect command register */
++	return zx_pp_cla_read_words(g, opc | 0x40, slot, data, nwords);
++}
++
 +static int zx_pp_opc_wait_ready(struct zx_eth *g, int sel)
 +{
 +	u32 off = sel ? 0x28018 : 0x20018;
@@ -1693,8 +1795,8 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	u32 i;
 +	int j, ret;
 +
-+	for (i = 0; i < 0x400; i++) {
-+		ret = zx_pp_cla_write_words(g, 2, i, zero18, 18);
++	for (i = 0; i < ZX_PP_CLA_HASH_SLOTS; i++) {
++		ret = zx_pp_cla_hash_write(g, 0, i, zero18, 18);
 +		if (ret)
 +			return ret;
 +		ret = zx_pp_cla_write_words(g, 29, i, zero18, 1);
@@ -2290,7 +2392,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	u32 zero[18] = {0};
 +	u32 z1[2] = {0};
 +
-+	zx_pp_cla_write(o->g, 2, f->hash, zero, 18);
++	zx_pp_cla_hash_write(o->g, f->bank, f->hash, zero, 18);
 +	zx_pp_cla_write(o->g, 0x1c, f->hash + 1, z1, 2);
 +	zx_pp_cla_write(o->g, 0x1d + f->bank, f->hash, zero, 1);
 +	if (f->nh_idx < ZX_PP_OFFLOAD_NH_SLOTS)
@@ -2537,7 +2639,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +		if (!ret)
 +			ret = zx_pp_cla_write(o->g, 0x1d, hash, z, 1);
 +		if (!ret)
-+			ret = zx_pp_cla_write(o->g, 2, hash, d, 18);
++			ret = zx_pp_cla_hash_write(o->g, f->bank, hash, d, 18);
 +	}
 +	if (ret) {
 +		clear_bit(hash, o->hash_bitmap);
@@ -2695,6 +2797,9 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	seq_printf(m, "enabled=%d hw_cla_active=%d flows=%u dn=%u added=%llu deleted=%llu failed=%llu\n",
 +		   o->enabled, o->hw_cla_active, o->flows_active, o->dn_flows,
 +		   o->added, o->deleted, o->failed);
++	seq_printf(m, "hash_slots=%u/%u (bank0 sub-tables opc 2..5,14..17; special opc 18)\n",
++		   bitmap_weight(o->hash_bitmap, ZX_PP_CLA_HASH_SLOTS),
++		   ZX_PP_CLA_HASH_SLOTS);
 +	seq_printf(m, "saved: 4048=%08x 4050=%08x 4088=%08x 408c=%08x 4174=%08x\n",
 +		   o->saved4048, o->saved4050, o->saved4088, o->saved408c,
 +		   o->saved4174);
@@ -2711,7 +2816,14 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +			   f->sel_idx, f->rule, f->nh_idx, f->egress_idx,
 +			   f->rx_mac1, f->rx_mac2);
 +		memset(d, 0, sizeof(d));
-+		if (!zx_pp_cla_read_words(o->g, 0x5c, f->hash, d, 18)) {
++		{
++			u32 opc, slot;
++
++			if (!zx_pp_cla_hash_map(f->hash, f->bank, &opc, &slot))
++				seq_printf(m, "  loc: bank=%u opc=0x%x slot=%u\n",
++					   f->bank, opc, slot);
++		}
++		if (!zx_pp_cla_hash_read(o->g, f->bank, f->hash, d, 18)) {
 +			seq_puts(m, "  cla:");
 +			for (j = 0; j < 18; j++)
 +				seq_printf(m, " %08x", d[j]);
