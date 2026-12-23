@@ -52,3 +52,8 @@ awk '/^--- / { on = 0 }
 	"$src/omci_flow.c" "$src/epon_oam.c" "$src/pon_peers.c" \
 	"$src/fttr_event.c" -lm
 "$tmp/test_epon_reset"
+
+"$CC" -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -O1 -g \
+	-I"$tmp/include" -I"$src" -o "$tmp/test_omci_redact" \
+	"$here/test_omci_redact.c" "$src/uci_cfg.c" "$src/pon_peers.c" -lm
+"$tmp/test_omci_redact"
