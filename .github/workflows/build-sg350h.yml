@@ -24,7 +24,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: immortalwrt-${{ github.ref }}
+  group: immortalwrt-sg350h-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -110,10 +110,48 @@ jobs:
             echo "CONFIG_TARGET_ROOTFS_SQUASHFS=y"
             echo "CONFIG_TARGET_ROOTFS_INITRAMFS=y"
             echo "CONFIG_CCACHE=y"
+
+            # Prism RS（SR，concord 内核，预编译 APK 集成）；SB(sing-box 版) 已停用
+            echo "CONFIG_PACKAGE_luci-app-prism-rs=y"
+            echo "# CONFIG_PACKAGE_luci-app-prism-sb is not set"
+            echo "# CONFIG_PACKAGE_sing-box-zte-core is not set"
+            # Prism RS hybrid TPROXY 需要 nft_socket / nft_tproxy
+            echo "CONFIG_PACKAGE_kmod-nft-tproxy=y"
+            echo "CONFIG_PACKAGE_kmod-nft-socket=y"
+            echo "# CONFIG_PACKAGE_luci-app-prism is not set"
           } > .config
-          if [ -n "${EXTRA}" ]; then printf '%s\n' "${EXTRA}" >> .config; fi
+          if [ -n "${EXTRA}" ]; then
+            if printf '%s\n' "${EXTRA}" | grep -qE '^CONFIG_PACKAGE_(luci-app-prism-sb|sing-box-zte-core|luci-app-prism)=y'; then
+              echo "错误：extra_config 包含已停用或与 Prism RS 冲突的插件配置"
+              exit 1
+            fi
+            printf '%s\n' "${EXTRA}" >> .config
+          fi
           make defconfig
           grep -E "CONFIG_TARGET_(BOARD|SUBTARGET|PROFILE)|_DEVICE_${DEVICE}=y" .config || true
+
+          grep -q "CONFIG_TARGET_zte_zx279133_DEVICE_${DEVICE}=y" .config \
+            || { echo "设备 profile 未生效，检查 target/board 配置"; exit 1; }
+
+          for pkg in luci-app-prism-rs kmod-nft-tproxy kmod-nft-socket; do
+            grep -q "CONFIG_PACKAGE_${pkg}=y" .config \
+              || { echo "缺少关键包: ${pkg}"; exit 1; }
+          done
+
+          # Prism RS 与 mihomo 版 Prism / 旧 SB 不能同时启用
+          if grep -q "CONFIG_PACKAGE_luci-app-prism=y" .config; then
+            echo "错误：luci-app-prism 与 luci-app-prism-rs 不能同时启用"
+            exit 1
+          fi
+          for pkg in luci-app-prism-sb sing-box-zte-core; do
+            if grep -q "CONFIG_PACKAGE_${pkg}=y" .config; then
+              echo "错误：${pkg} 已停用，不应再编进固件"
+              exit 1
+            fi
+          done
+
+          echo "=== 关键包配置 ==="
+          grep -E "CONFIG_PACKAGE_(luci-app-prism-rs|luci-app-prism-sb|sing-box-zte-core|kmod-nft-tproxy|kmod-nft-socket)" .config || true
 
       - name: 预下载源码包
         run: make download -j"$(nproc)" || make download -j1
@@ -132,12 +170,29 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      - name: 校验 SG350H 产物中的 Prism RS
+        if: success()
+        run: |
+          MANIFEST=$(find bin/targets/zte/zx279133 -maxdepth 1 -name '*.manifest' | head -n 1)
+          if [ -n "${MANIFEST}" ]; then
+            echo "=== manifest 关键包 ==="
+            grep -E '^(luci-app-prism-rs|luci-app-prism-sb|sing-box-zte-core|kmod-nft-tproxy|kmod-nft-socket) ' "${MANIFEST}" || true
+            grep -q '^luci-app-prism-rs ' "${MANIFEST}" \
+              || { echo "manifest 中没有 luci-app-prism-rs"; exit 1; }
+            if grep -qE '^(luci-app-prism-sb|sing-box-zte-core) ' "${MANIFEST}"; then
+              echo "错误：manifest 中仍含已停用的 Prism SB 组件"
+              exit 1
+            fi
+          else
+            echo "未生成 manifest，跳过包清单检查"
+          fi
+
       - name: 收集固件
         if: success()
         run: |
           mkdir -p out
           find bin/targets/zte/zx279133 -maxdepth 1 -type f \
-            \( -name "*.bin" -o -name "*.itb" -o -name "*.tar" -o -name "sha256sums" \) \
+            \( -name "*.bin" -o -name "*.itb" -o -name "*.tar" -o -name "sha256sums" -o -name "*.manifest" \) \
             -exec cp -v {} out/ \;
           ls -lh out
 
