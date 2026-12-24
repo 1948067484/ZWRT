@@ -1,0 +1,27 @@
+#!/bin/sh
+# ToDesk 直连默认规则：authds.todesk.com / www.todesk.com 会解析到
+# 香港、新加坡腾讯云 IP，不在 cn_v4 集合内，缺少直连规则时会落入
+# MATCH 代理规则；这里把 ToDesk 域名追加到 Prism-RS 直连列表。
+# 保留已有 direct_entries，重复执行不会重复添加。
+
+[ -f /etc/config/prism_rs ] || exit 0
+
+old="$(uci -q get prism_rs.config.direct_entries 2>/dev/null)"
+new="$old"
+for entry in '+.todesk.com' '+.kylinlot.com'; do
+	if printf '%s\n' "$new" | grep -Fxq "$entry"; then
+		continue
+	fi
+	if [ -n "$new" ]; then
+		new="$new
+$entry"
+	else
+		new="$entry"
+	fi
+done
+
+if [ "$new" != "$old" ]; then
+	uci set "prism_rs.config.direct_entries=$new"
+	uci commit prism_rs
+fi
+exit 0

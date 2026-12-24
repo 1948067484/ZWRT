@@ -55,6 +55,8 @@ define Package/luci-app-prism-rs/install
 	$(CP) $(PKG_BUILD_DIR)/root/. $(1)/
 	# 原 APK 里 lib/apk/packages/* 是它的包数据库清单，由本构建的 apk 自己生成
 	rm -rf $(1)/lib/apk
+	# ToDesk 域名直连默认规则（首次启动追加到 Prism-RS direct_entries）
+	$(INSTALL_BIN) ./files/99-prism-rs-todesk-direct $(1)/etc/uci-defaults/99-prism-rs-todesk-direct
 	# 原包从 Windows 打包，个别脚本丢了执行位（0666），这里统一修正
 	chmod 0755 \
 		$(1)/etc/init.d/* \
