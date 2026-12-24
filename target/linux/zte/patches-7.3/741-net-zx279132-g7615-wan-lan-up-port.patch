@@ -533,7 +533,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	bool ppu_usb_d22_loaded;
  	u32 ppu_firmware_crc32;
  	bool vid_key_active;
-@@ -1593,6 +1857,11 @@
+@@ -1594,6 +1858,11 @@
  	atomic64_t wifi_reo_bar_traps;
  	u32 wifi_reo_last_dw[4];
  #endif
@@ -545,7 +545,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	int irqs[ZX279133_NUM_IRQS];
  };
  
-@@ -1632,8 +1901,22 @@
+@@ -1633,8 +1902,22 @@
  static inline u32 zx279133_eram_post_qmg_block(const struct zx279133_eth *eth,
  					       u32 blk133)
  {
@@ -570,7 +570,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  }
  
  static inline u8 zx279133_pon_hw_port(const struct zx279133_eth *eth)
-@@ -1823,18 +2106,52 @@
+@@ -1824,18 +2107,52 @@
  void zx279133_nppt_l2br_observe_skb(struct zx279133_eth *eth,
  				    struct net_device *dev,
  				    const struct sk_buff *skb);
@@ -623,7 +623,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  void zx279133_flow_offload_resync(struct zx279133_eth *eth);
  void zx279133_route_set(struct zx279133_eth *eth, bool enabled);
  int zx279133_vlan_runtime_prepare(struct zx279133_eth *eth);
-@@ -1877,6 +2194,8 @@
+@@ -1878,6 +2195,8 @@
  void zx279133_wanid_put(struct zx279133_eth *eth, u8 wanid, u8 nat_users);
  #ifdef CONFIG_DEBUG_FS
  int zx279133_wanid_debugfs_init(struct zx279133_eth *eth);
@@ -632,7 +632,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  #else
  static inline int zx279133_wanid_debugfs_init(struct zx279133_eth *eth)
  {
-@@ -1891,6 +2210,8 @@
+@@ -1892,6 +2211,8 @@
  			     u64 *packets, u64 *bytes);
  int zx279133_fast_age_read_clear(struct zx279133_eth *eth, u32 age,
  				 bool *used);
@@ -641,7 +641,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  int zx279133_flow_offload_init(struct zx279133_eth *eth);
  void zx279133_flow_offload_flush(struct zx279133_eth *eth);
  int zx279133_flow_offload_reset(struct zx279133_eth *eth);
-@@ -1965,10 +2286,38 @@
+@@ -1966,10 +2287,38 @@
  /* All FTTR downstream, offloaded or from the CPU, uses this port queue. */
  #define ZX279133_FTTR_SSCH_QID		4U
  #define ZX279133_FTTR_TX_CTRL		(0x08000000U | (ZX279133_FTTR_SSCH_QID << 16))
@@ -681,7 +681,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  int zx279133_hardware_prepare(struct zx279133_eth *eth);
  int zx279133_vlan_config_sync(struct zx279133_eth *eth,
  			      const unsigned long *vids);
-@@ -2000,9 +2349,24 @@
+@@ -2001,9 +2350,24 @@
  	return zx279133_fttr_rx_isolate_drop(eth, fndev, skb, vid);
  }
  u16 zx279133_fttr_lookup_gem(struct zx279133_eth *eth, const u8 *da, u16 vid);
@@ -10783,7 +10783,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  			skb->protocol = eth_type_trans(skb, rx_ndev);
  			napi_gro_receive(napi, skb);
  			if ((source_port < ZX279133_WIFI_VPORT_BASE ||
-@@ -3761,3 +3819,96 @@
+@@ -3802,3 +3860,96 @@
  	return 0;
  }
  EXPORT_SYMBOL_GPL(zx279133_idm_epon_oam_xmit);
@@ -11256,7 +11256,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  }
  
  static struct net_device *
-@@ -1965,6 +2011,9 @@
+@@ -1992,6 +2038,9 @@
  				zx279133_wan_port_schedule_sync(eth);
  				WRITE_ONCE(eth->wifi_iso_l2br_first, true);
  			}
@@ -11266,7 +11266,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  			queue_work(system_percpu_wq, &eth->wifi_sync_work);
  			if (flag_bit == ZX279133_WIFI_VPORT_F_MC2UC) {
  				unsigned long flags;
-@@ -3008,6 +3057,11 @@
+@@ -3035,6 +3084,11 @@
  		zx279133_nppt_queue_l2_fdb_sync(np);
  		zx279133_flow_offload_resync(eth);
  	}

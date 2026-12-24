@@ -47,7 +47,7 @@ Signed-off-by: ZWRT-Mod <dev@zwrt.local>
  					     MT7996_WATCHDOG_TIME);
 --- a/tx.c
 +++ b/tx.c
-@@ -975,6 +975,38 @@
+@@ -1045,6 +1045,38 @@
  }
  EXPORT_SYMBOL_GPL(mt76_wake_tx_queue);
  
