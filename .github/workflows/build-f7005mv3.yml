@@ -268,7 +268,7 @@ jobs:
             - Actions Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
             - 适用布局: F7005MV3 新分区（kernel 16 MiB @0x700000 / ubi 233 MiB @0x1700000）
             - 无无线: F7005MV3 为纯有线 XG-PON ONU，未编入 mt76/wpad
-            - 代理插件: luci-app-prism-rs 2.0.0-r106（concord 内核，已去掉 Prism SB）
+            - 代理插件: luci-app-prism-rs 2.0.0-r115（concord 内核，已去掉 Prism SB）
             - 包含: squashfs 固件、initramfs、manifest、sha256sums
 
             请在刷机前核对机型与分区，并保留原厂备份。

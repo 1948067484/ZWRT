@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-prism-rs
 PKG_VERSION:=2.0.0
-PKG_RELEASE:=106
+PKG_RELEASE:=115
 PKG_LICENSE:=GPL-2.0
 
 include $(INCLUDE_DIR)/package.mk
@@ -20,7 +20,7 @@ define Package/luci-app-prism-rs
 endef
 
 define Package/luci-app-prism-rs/description
-  Prism RS (luci-app-prism-rs 2.0.0-r106, WZFX build): LuCI front-end and
+  Prism RS (luci-app-prism-rs 2.0.0-r115, WZFX build): LuCI front-end and
   routing controller for the bundled concord core (aarch64 musl). Ships as a
   prebuilt OpenWrt apk v3 package; the APK payload is unpacked at build
   time and repackaged as a normal OpenWrt package.
@@ -31,7 +31,7 @@ endef
 define Build/Prepare
 	rm -rf $(PKG_BUILD_DIR)
 	mkdir -p $(PKG_BUILD_DIR)
-	python3 ./unpack-apk-v3.py ./files/Prism-RS-WZFX-2.0.0-r106.apk $(PKG_BUILD_DIR)/root
+	python3 ./unpack-apk-v3.py ./files/Prism-RS-WZFX-2.0.0-r115.apk $(PKG_BUILD_DIR)/root
 endef
 
 define Build/Compile

@@ -294,7 +294,7 @@ jobs:
             - Actions Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
             - 无线驱动: 上游原生 mt76 / mt7915e（MT7916，含 0-CPU WOE 补丁）
             - 校准数据: zte-wlan-caldata（只读提取 wlan 分区）
-            - 代理插件: luci-app-prism-rs 2.0.0-r106（concord 内核，已去掉 Prism SB）
+            - 代理插件: luci-app-prism-rs 2.0.0-r115（concord 内核，已去掉 Prism SB）
             - 包含: squashfs 固件、initramfs、manifest、sha256sums
 
             请在刷机前核对机型与分区，并保留原厂备份。
