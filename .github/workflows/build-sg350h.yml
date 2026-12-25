@@ -19,9 +19,19 @@ on:
         required: false
         default: ""
         type: string
+      publish_release:
+        description: "构建完成后自动发布 GitHub Release"
+        required: false
+        default: true
+        type: boolean
+      release_tag:
+        description: "Release 标签（留空则自动使用 <device>-<运行编号>-<尝试次>）"
+        required: false
+        default: ""
+        type: string
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: immortalwrt-sg350h-${{ github.ref }}
@@ -34,6 +44,7 @@ jobs:
     env:
       DEVICE: ${{ github.event.inputs.device }}
       EXTRA: ${{ github.event.inputs.extra_config }}
+      RELEASE_TAG: ${{ (github.event.inputs.release_tag != '' && github.event.inputs.release_tag) || format('{0}-{1}-{2}', github.event.inputs.device, github.run_number, github.run_attempt) }}
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
@@ -204,3 +215,38 @@ jobs:
           path: out/*
           if-no-files-found: error
           retention-days: 30
+
+      - name: 生成校验和与整合包
+        if: success()
+        run: |
+          cd out
+          TAG_SAFE=$(printf '%s' "${RELEASE_TAG}" | tr '/ ' '--')
+          TARBALL="immortalwrt-zte-${DEVICE}-${TAG_SAFE}.tar.gz"
+          rm -f "$TARBALL" SHA256SUMS sha256sums
+          tar --exclude="SHA256SUMS" --exclude="sha256sums" -czf "$RUNNER_TEMP/$TARBALL" .
+          mv "$RUNNER_TEMP/$TARBALL" "$TARBALL"
+          find . -maxdepth 1 -type f ! -name 'SHA256SUMS' ! -name 'sha256sums' -print0 | sort -z | xargs -0 sha256sum > sha256sums
+          echo "=== 发布文件 ==="
+          ls -lh
+
+      - name: 发布 GitHub Release
+        if: success() && (github.event_name == 'push' || github.event.inputs.publish_release == 'true')
+        uses: softprops/action-gh-release@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          tag_name: ${{ env.RELEASE_TAG }}
+          target_commitish: ${{ github.sha }}
+          name: ImmortalWrt ${{ env.DEVICE }} ${{ env.RELEASE_TAG }}
+          body: |
+            ZTE / STAR ${{ env.DEVICE }} ImmortalWrt 自动构建
+
+            - Commit: `${{ github.sha }}`
+            - Actions Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+            - 分支: `${{ github.ref_name }}`
+            - 包含: squashfs 固件、initramfs、manifest、sha256sums 与整合包
+
+            请在刷机前核对机型与分区，并保留原厂备份。
+          files: out/*
+          generate_release_notes: false
+          draft: false
+          prerelease: false
