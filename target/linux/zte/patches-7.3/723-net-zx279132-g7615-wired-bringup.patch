@@ -646,7 +646,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  
  #include <dt-bindings/clock/zte,zx279133-lsp.h>
  #include <dt-bindings/clock/zte,zx279133-topcrm.h>
-@@ -142,6 +144,44 @@
+@@ -151,6 +153,45 @@
   */
  static DEFINE_SPINLOCK(zx279133_topcrm_lock);
  static DEFINE_MUTEX(zx279133_cpu_pll_lock);
@@ -656,6 +656,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
 +static unsigned long zx279133_p1376_stock_hz = ZX279133_P1376_STOCK_HZ;
 +static unsigned long zx279133_nppt_cur_hz = ZX279133_NPPT_STOCK_HZ;
 +static bool zx279133_oc_is_132;
++static bool zx279133_oc_cci_fixed;
 +static u32 zx279132_p2458_boot_c0;
 +static u32 zx279132_p2458_boot_c1;
 +
@@ -691,7 +692,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  
  void zx279133_cpu_pll_transition_lock(void)
  {
-@@ -177,6 +217,7 @@
+@@ -186,6 +227,7 @@
  struct zx279133_topcrm_clk {
  	void __iomem *base;
  	void __iomem *cpu_pll_base;
@@ -699,7 +700,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  	struct clk_hw cpu_pll_hw;
  	struct clk_init_data cpu_pll_init;
  	struct clk_mux a53_mux;
-@@ -666,6 +707,14 @@
+@@ -681,6 +723,14 @@
  	int ret;
  
  	zx279133_cpu_pll_transition_lock();
@@ -714,7 +715,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  	ret = clk_mux_ops.set_parent(hw, index);
  	zx279133_cpu_pll_transition_unlock();
  
-@@ -735,7 +784,7 @@
+@@ -750,7 +800,7 @@
   */
  #define ZX279132_CPU_PLL_ENABLE		BIT(28)	/* CONFIG1 active-high EN */
  #define ZX279132_CPU_PLL_LOCK		BIT(30)	/* CONFIG0 LOCK */
@@ -723,7 +724,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  
  static const struct zx279133_cpu_pll_rate zx279132_cpu_pll_rates[] = {
  	{ 1800000000UL, 0x00102411U, 0x0f000000U },	/* 900 MHz */
-@@ -744,6 +793,7 @@
+@@ -759,6 +809,7 @@
  	{ 2600000000UL, 0x00103411U, 0x0f000000U },	/* 1300 MHz */
  	{ 2800000000UL, 0x00103811U, 0x0f000000U },	/* 1400 MHz (overclock) */
  	{ 3000000000UL, 0x00103c11U, 0x0f000000U },	/* 1500 MHz (overclock) */
@@ -731,7 +732,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  };
  
  static unsigned long zx279132_cpu_pll_recalc_rate(struct clk_hw *hw,
-@@ -880,6 +930,784 @@
+@@ -895,6 +946,793 @@
  	.determine_rate = zx279132_cpu_pll_determine_rate,
  	.set_rate = zx279132_cpu_pll_set_rate,
  };
@@ -870,11 +871,11 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
 +
 +static u32 zx279133_oc_best_cci_mux(u32 ppu_mhz)
 +{
-+	if (ppu_mhz <= 800U)
-+		return 6U; /* pll_1376m / 2 (688..800 MHz) */
++	if (ppu_mhz <= 688U)
++		return 6U; /* pll_1376m / 2 (688 MHz stock) */
 +	if (ppu_mhz >= 1100U)
 +		return 4U; /* pll_1376m / 4 (550..600 MHz) */
-+	return 7U; /* pll_lsp / 4 (500 MHz) */
++	return 7U; /* pll_lsp / 4 (500 MHz); 750/800 MHz CCI hangs some silicon */
 +}
 +
 +static ssize_t oc_status_show(struct device *dev,
@@ -1252,8 +1253,8 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
 +	}
 +
 +	udelay(50);
-+	/* Keep independent CCI choices (500M/400M); clamp pll_1376m-derived CCI <= 800 MHz */
-+	if (old_cci == 7U || old_cci == 5U)
++	/* Keep explicit independent CCI choices (500M/400M); otherwise pick safe auto CCI <= 688 MHz */
++	if (zx279133_oc_cci_fixed)
 +		target_cci = old_cci;
 +	else
 +		target_cci = zx279133_oc_best_cci_mux(entry->ppu_mhz);
@@ -1375,6 +1376,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
 +	zx279133_topcrm_update_bits(priv->base + ZX279133_TOPCRM_CPU_CCI_MUX_CTRL,
 +				    7U << 4, target_mux << 4, true);
 +	zx279133_cpu_pll_transition_unlock();
++	zx279133_oc_cci_fixed = sysfs_streq(buf, "500") || sysfs_streq(buf, "400");
 +	mutex_unlock(&zx279133_oc_lock);
 +
 +	dev_info(dev, "CCI=%u MHz (mux=%u)\n",
@@ -1510,13 +1512,21 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
 +{
 +	int ret = devm_device_add_group(dev, &zx279133_oc_attr_group);
 +
-+	if (ret)
++	if (ret) {
 +		dev_warn(dev, "failed to register OC sysfs group: %d\n", ret);
++		return;
++	}
++	if (!zx279133_oc_is_132) {
++		struct zx279133_topcrm_clk *priv = dev_get_drvdata(dev);
++		u32 cci_mux = (readl(priv->base + ZX279133_TOPCRM_CPU_CCI_MUX_CTRL) >> 4) & 7U;
++
++		zx279133_oc_cci_fixed = (cci_mux == 7U || cci_mux == 5U);
++	}
 +}
  
  static int zx279133_topcrm_clk_probe(struct platform_device *pdev)
  {
-@@ -1224,9 +2052,15 @@
+@@ -1239,9 +2077,15 @@
  								 &zx279133_topcrm_lock);
  		} else {
  			struct clk_hw *parent = priv->parents[desc->parent];
@@ -1533,7 +1543,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  								 reg, desc->bit_idx, 0,
  								 &zx279133_topcrm_lock);
  		}
-@@ -1274,6 +2108,26 @@
+@@ -1306,6 +2150,26 @@
  	if (ret)
  		return dev_err_probe(dev, ret,
  				     "failed to register clock provider\n");
