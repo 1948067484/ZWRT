@@ -67,7 +67,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  #define ZX279133_DATAPATH_USER_WAN	BIT(0)
  #define ZX279133_DATAPATH_USER_LAN	BIT(1)
  #define ZX279133_DATAPATH_USER_PORT(p)	BIT(2 + (p))
-@@ -1121,7 +1126,7 @@
+@@ -1125,7 +1130,7 @@
  	bool hl_saved;
  };
  
@@ -76,7 +76,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  #define ZX279133_MAX_L2BR_DIAGS		8
  
  enum zx279133_l2br_reject_reason {
-@@ -1247,8 +1252,40 @@
+@@ -1252,8 +1257,40 @@
  	bool woe_rx_connac3;	/* MT7993 connac3 RX overlay (Variant C) */
  	bool zx201_tagging;
  	bool companion_miniolt;
@@ -117,7 +117,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	u8 primary_xmac_index;
  	u8 primary_hw_port;
  	struct zx279133_phys_port phys_ports[ZX279133_MAX_PHYS_PORTS];
-@@ -1434,6 +1471,14 @@
+@@ -1439,6 +1476,14 @@
  		u64 key;
  		unsigned long stamp;
  	} tun_sta_cache[2][16];
@@ -132,7 +132,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	u32 rx_hash_loads;
  	u8 rx_rss_map[2]; /* WAN, LAN: each bit selects one Linux RX queue. */
  	u8 saved_rx_rss_map[2];
-@@ -1614,8 +1659,11 @@
+@@ -1619,8 +1664,11 @@
  	words[1] = 0x0000ffffU;
  	words[2] = 0xffffffffU;
  	words[3] = 0x00003fffU;
@@ -145,7 +145,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  }
  
  static inline bool zx279133_is_pon_hw_port(const struct zx279133_eth *eth,
-@@ -1643,19 +1691,25 @@
+@@ -1648,19 +1696,25 @@
  	}
  
  	primary_first = eth->ndev && !strcmp(eth->ndev->name, "lan1");
@@ -174,7 +174,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  			hwp = (step < ARRAY_SIZE(eth->phys_ports)) ?
  			      eth->phys_ports[step].hw_port :
  			      eth->primary_hw_port;
-@@ -1919,7 +1973,13 @@
+@@ -1924,7 +1978,13 @@
  void zx279133_xmac_stats_work(struct work_struct *work);
  
  bool zx279133_wan_mac_admitted(struct zx279133_eth *eth, const u8 *mac);
@@ -188,7 +188,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  int zx279133_hardware_prepare(struct zx279133_eth *eth);
  int zx279133_vlan_config_sync(struct zx279133_eth *eth,
  			      const unsigned long *vids);
-@@ -1932,6 +1992,31 @@
+@@ -1937,6 +1997,31 @@
  void zx279133_miniolt_update_carrier(struct zx279133_eth *eth);
  int zx279133_miniolt_register(struct zx279133_eth *eth);
  int zx279133_companion_lan_register(struct zx279133_eth *eth);
@@ -222,7 +222,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  extern const struct zx279133_lan_service_ops zx279133_lan_service_ops;
 --- a/drivers/net/ethernet/zte/zx279133-main.c
 +++ b/drivers/net/ethernet/zte/zx279133-main.c
-@@ -359,6 +359,7 @@
+@@ -360,6 +360,7 @@
  	struct zx279133_eth *eth = container_of(work, struct zx279133_eth,
  						wan_port_work);
  
@@ -230,7 +230,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	if (eth->flow_offload) {
  		zx279133_nppt_wan_port_sync(eth);
  		return;
-@@ -891,16 +892,19 @@
+@@ -892,16 +893,19 @@
  
  				rcu_read_lock();
  				for (p = 0;
@@ -256,7 +256,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  
  					if (!pndev || pndev == dying_dev ||
  					    hwp >= 32 ||
-@@ -1055,6 +1059,7 @@
+@@ -1056,6 +1060,7 @@
  		return true;
  	if (base == eth->ndev || base == eth->lan_ndev ||
  	    base == rcu_access_pointer(eth->companion_lan_ndev) ||
@@ -264,7 +264,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	    base == READ_ONCE(eth->pon_ndev) ||
  	    zx279133_usb_dev_owned(eth, base))
  		return true;
-@@ -1686,6 +1691,8 @@
+@@ -1687,6 +1692,8 @@
  		of_property_read_bool(dev->of_node, "zte,companion-port");
  	eth->companion_miniolt = eth->zx201_tagging &&
  		of_property_read_bool(dev->of_node, "zte,companion-miniolt");
@@ -273,7 +273,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	for (i = 0; i < ARRAY_SIZE(eth->phys_ports); i++)
  		zx279133_netdev_stats_init(&eth->phys_ports[i].stats);
  	zx279133_netdev_stats_init(&eth->pon_stats);
-@@ -2262,15 +2269,25 @@
+@@ -2263,15 +2270,25 @@
  		return dev_err_probe(dev, ret,
  				     "failed to register companion LAN netdev\n");
  
