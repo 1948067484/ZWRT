@@ -24,7 +24,21 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
 ---
 --- a/drivers/phy/zte/phy-zx279133-uni-serdes.c
 +++ b/drivers/phy/zte/phy-zx279133-uni-serdes.c
-@@ -55,42 +55,51 @@
+@@ -41,6 +41,13 @@
+ #define ZX279132_UNI_SERDES_CFG0		0x00
+ #define ZX279132_UNI_SERDES_CFG0_EN		BIT(12)
+ #define ZX279132_UNI_SERDES_LANE1_REG58_VAL	0x08b80050U
++/*
++ * Lane 1 10GBASE-R RX word (+0x258): with the 0x08b80050/0x28b80050 OEM
++ * value the CDR locks (+0x26c=0x5) but XPCS1 never gets block lock
++ * (3.32=0xc, 3.8 TX/RX fault). The idle lane-0 boot value 0x06b00110
++ * gives block lock + link at 10G on ZTE G100 (Hisense LTF1303-BH+).
++ */
++#define ZX279132_UNI_SERDES_LANE1_10G_REG58_VAL	0x06b00110U
+ #define ZX279132_UNI_SERDES_RX_STATUS		0x6c
+ #define ZX279132_UNI_SERDES_READY_MASK		(BIT(2) | BIT(0))
+ #define ZX279132_UNI_SERDES_PLL_STATUS		0x94
+@@ -55,42 +62,51 @@
  #define ZX279132_UNI_SERDES_STEP_US		1000
  #define ZX279132_UNI_SERDES_CDR_WAIT_US		20000
  
@@ -105,7 +119,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  }
  
  /* Vendor uni_mode_eth_10gbase_r_cfg(), used for Uni mode 1. */
-@@ -216,13 +225,14 @@
+@@ -216,13 +232,14 @@
  	return 0;
  }
  
@@ -123,7 +137,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  		       priv->serdes + ZX279132_UNI_SERDES_LANE_CTRL);
  		writel(readl(priv->serdes + lane_off + ZX279132_UNI_SERDES_CFG0) &
  		       ~ZX279132_UNI_SERDES_CFG0_EN,
-@@ -234,16 +244,17 @@
+@@ -234,16 +251,17 @@
  	}
  }
  
@@ -145,7 +159,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  		case PHY_INTERFACE_MODE_2500BASEX:
  			profile = zx279132_uni_2500_profile;
  			break;
-@@ -257,7 +268,7 @@
+@@ -257,7 +275,7 @@
  		}
  	} else {
  		count = ZX279133_UNI_SERDES_PROFILE_WORDS;
@@ -154,7 +168,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  		case PHY_INTERFACE_MODE_2500BASEX:
  			profile = zx279133_uni_2500_profile;
  			break;
-@@ -274,15 +285,19 @@
+@@ -274,15 +292,21 @@
  	for (i = 0; i < count; i++) {
  		u32 val = profile[i];
  
@@ -168,15 +182,18 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  		 * 0x28b80050 for lane 0).
  		 */
 -		if (priv->is_zx279132 && priv->lane == 1 && i == 22)
+-			val = ZX279132_UNI_SERDES_LANE1_REG58_VAL;
 +		if (priv->is_zx279132 && l->lane == 1 && i == 22)
- 			val = ZX279132_UNI_SERDES_LANE1_REG58_VAL;
++			val = l->interface == PHY_INTERFACE_MODE_10GBASER ?
++			      ZX279132_UNI_SERDES_LANE1_10G_REG58_VAL :
++			      ZX279132_UNI_SERDES_LANE1_REG58_VAL;
  		else if (!priv->is_zx279132 && i == 6 &&
 -			 priv->interface == PHY_INTERFACE_MODE_10GBASER)
 +			 l->interface == PHY_INTERFACE_MODE_10GBASER)
  			val = 0x0b016000;
  		writel(val, priv->serdes + base_off + i * 4);
  	}
-@@ -291,7 +306,8 @@
+@@ -291,7 +315,8 @@
  static int zx279133_uni_serdes_set_mode(struct phy *phy, enum phy_mode mode,
  					int submode)
  {
@@ -186,7 +203,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  
  	if (mode != PHY_MODE_ETHERNET)
  		return -EOPNOTSUPP;
-@@ -304,9 +320,9 @@
+@@ -304,9 +329,9 @@
  		return -EOPNOTSUPP;
  
  	mutex_lock(&priv->lock);
@@ -199,7 +216,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  	}
  	mutex_unlock(&priv->lock);
  
-@@ -315,42 +331,53 @@
+@@ -315,42 +340,53 @@
  
  static int zx279133_uni_serdes_power_on(struct phy *phy)
  {
@@ -270,7 +287,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  		       priv->serdes + ZX279132_UNI_SERDES_LANE_CTRL);
  		usleep_range(ZX279132_UNI_SERDES_STEP_US,
  			     ZX279132_UNI_SERDES_STEP_US + 200);
-@@ -362,7 +389,7 @@
+@@ -362,7 +398,7 @@
  			     ZX279132_UNI_SERDES_STEP_US + 200);
  
  		status = readl(priv->serdes + ZX279132_UNI_SERDES_LANE_CTRL);
@@ -279,7 +296,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  		       priv->serdes + ZX279132_UNI_SERDES_LANE_CTRL);
  		usleep_range(ZX279132_UNI_SERDES_STEP_US,
  			     ZX279132_UNI_SERDES_STEP_US + 200);
-@@ -389,12 +416,12 @@
+@@ -389,12 +425,12 @@
  				   ZX279132_UNI_SERDES_READY_MASK,
  				   1000, ZX279132_UNI_SERDES_CDR_WAIT_US);
  	} else {
@@ -294,7 +311,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  			pll_reg = ZX279133_UNI_SERDES_SC_PLL_STATUS;
  			pll_mask = ZX279133_UNI_SERDES_SC_PLL_LOCK;
  		} else {
-@@ -427,31 +454,41 @@
+@@ -427,31 +463,41 @@
  			if (ret)
  				dev_warn(priv->dev,
  					 "Uni SerDes %s CDR not yet locked (rx_status=%#x); deferring to peer rate switch\n",
@@ -345,7 +362,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  out_unlock:
  	mutex_unlock(&priv->lock);
  	return ret;
-@@ -459,13 +496,16 @@
+@@ -459,13 +505,16 @@
  
  static int zx279133_uni_serdes_power_off(struct phy *phy)
  {
@@ -367,7 +384,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  	}
  	mutex_unlock(&priv->lock);
  
-@@ -479,12 +519,34 @@
+@@ -479,12 +528,34 @@
  	.owner = THIS_MODULE,
  };
  
@@ -405,7 +422,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  }
  
  static int zx279133_uni_serdes_probe(struct platform_device *pdev)
-@@ -492,7 +554,7 @@
+@@ -492,7 +563,7 @@
  	struct device *dev = &pdev->dev;
  	struct zx279133_uni_serdes *priv;
  	struct phy_provider *provider;
@@ -414,7 +431,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  	int ret;
  
  	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
-@@ -504,11 +566,11 @@
+@@ -504,11 +575,11 @@
  						     "zte,zx279132-uni-serdes");
  	if (priv->is_zx279132) {
  		of_property_read_u32(dev->of_node, "zte,serdes-lane",
@@ -429,7 +446,7 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  	}
  	mutex_init(&priv->lock);
  	priv->serdes = devm_platform_ioremap_resource(pdev, 0);
-@@ -529,19 +591,26 @@
+@@ -529,19 +600,26 @@
  	if (ret)
  		return dev_err_probe(dev, ret, "failed to get Uni SerDes resets\n");
  
@@ -552,7 +569,21 @@ zero behavioral impact on ZX279133; Wi-Fi/PCIe/WOE/PON/offload untouched):
  		writel(gate & ~BIT(4), eth->base + 0x00b8);
 --- a/drivers/net/ethernet/zte/zx279133-main.c
 +++ b/drivers/net/ethernet/zte/zx279133-main.c
-@@ -1998,8 +1998,8 @@
+@@ -1924,9 +1924,13 @@
+ 	}
+ 	__set_bit(PHY_INTERFACE_MODE_2500BASEX,
+ 		  eth->phylink_config.supported_interfaces);
++	__set_bit(PHY_INTERFACE_MODE_1000BASEX,
++		  eth->phylink_config.supported_interfaces);
+ 	__set_bit(PHY_INTERFACE_MODE_SGMII,
+ 		  eth->phylink_config.supported_interfaces);
+ 	__set_bit(PHY_INTERFACE_MODE_2500BASEX,
++		  eth->phylink_config.lpi_interfaces);
++	__set_bit(PHY_INTERFACE_MODE_1000BASEX,
+ 		  eth->phylink_config.lpi_interfaces);
+ 	__set_bit(PHY_INTERFACE_MODE_SGMII,
+ 		  eth->phylink_config.lpi_interfaces);
+@@ -1998,8 +2002,8 @@
  	ndev->netdev_ops = &zx279133_netdev_ops;
  	ndev->ethtool_ops = &zx279133_ethtool_ops;
  	ndev->priv_flags |= IFF_LIVE_ADDR_CHANGE;

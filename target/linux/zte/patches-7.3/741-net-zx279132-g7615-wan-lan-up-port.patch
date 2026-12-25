@@ -2057,7 +2057,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	mutex_init(&eth->np_ind_lock);
  	spin_lock_init(&eth->gate_lock);
  	spin_lock_init(&eth->zcam_lock);
-@@ -2018,6 +2820,9 @@
+@@ -2022,6 +2824,9 @@
  		if (ret)
  			return ret;
  	}
@@ -2067,7 +2067,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	ret = devm_device_add_group(dev, &zx279133_accel_group);
  	if (ret)
  		return ret;
-@@ -2027,9 +2832,17 @@
+@@ -2031,9 +2836,17 @@
  	if (ret)
  		return dev_err_probe(dev, ret,
  				     "failed to register TUN netdev notifier\n");
