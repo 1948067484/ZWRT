@@ -135,6 +135,9 @@ jobs:
             echo "CONFIG_PACKAGE_kmod-nft-tproxy=y"
             echo "CONFIG_PACKAGE_kmod-nft-socket=y"
             echo "# CONFIG_PACKAGE_luci-app-prism is not set"
+
+            # Lusion 主题（毛玻璃风格，默认主题；首次启动由主题脚本选择）
+            echo "CONFIG_PACKAGE_luci-theme-lusion=y"
           } > .config
           if [ -n "${EXTRA}" ]; then
             if printf '%s\n' "${EXTRA}" | grep -qE '^CONFIG_PACKAGE_(luci-app-prism-sb|sing-box-zte-core|luci-app-prism)=y'; then
@@ -149,7 +152,7 @@ jobs:
           grep -q "CONFIG_TARGET_zte_zx279133_DEVICE_${DEVICE}=y" .config \
             || { echo "设备 profile 未生效，检查 target/board 配置"; exit 1; }
 
-          for pkg in luci-app-prism-rs kmod-nft-tproxy kmod-nft-socket kmod-zte-npu luci-app-zte-oc luci-i18n-zte-oc-zh-cn; do
+          for pkg in luci-app-prism-rs luci-theme-lusion kmod-nft-tproxy kmod-nft-socket kmod-zte-npu luci-app-zte-oc luci-i18n-zte-oc-zh-cn; do
             grep -q "CONFIG_PACKAGE_${pkg}=y" .config \
               || { echo "缺少关键包: ${pkg}"; exit 1; }
           done
@@ -197,6 +200,8 @@ jobs:
               || { echo "manifest 中没有 luci-app-prism-rs"; exit 1; }
             grep -q '^luci-app-zte-oc ' "${MANIFEST}" \
               || { echo "manifest 中没有 luci-app-zte-oc"; exit 1; }
+            grep -q '^luci-theme-lusion ' "${MANIFEST}" \
+              || { echo "manifest 中没有 luci-theme-lusion"; exit 1; }
             grep -q '^luci-i18n-zte-oc-zh-cn ' "${MANIFEST}" \
               || { echo "manifest 中没有 luci-i18n-zte-oc-zh-cn"; exit 1; }
             if grep -qE '^(luci-app-prism-sb|sing-box-zte-core) ' "${MANIFEST}"; then

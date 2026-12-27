@@ -1,0 +1,266 @@
+{#
+ Lusion — login page (full-screen wallpaper + centered frosted-glass card)
+ Licensed under the Apache License 2.0.
+-#}
+
+{%
+	import * as fs from 'fs';
+
+	const boardinfo = ubus.call('system', 'board') ?? {};
+	const hostname = striptags(boardinfo.hostname ?? 'OpenWrt');
+	const model = striptags(boardinfo.model ?? '');
+	let custom_brand = uci.get('lusion', 'main', 'brand_title');
+	const brand_title = striptags((type(custom_brand) == 'string' && length(trim(custom_brand))) ? trim(custom_brand) : (version.distname ?? 'OpenWrt'));
+
+	/* Local wallpapers: put files named bg.jpg / bg.jpeg / bg.png / bg.webp (or
+	   bg-1.jpg ... bg-6.jpg) into /www/luci-static/lusion/background/ and the
+	   login page picks one at random. */
+	let wallpapers = [];
+	const bg_dir = '/www' + media + '/background';
+	for (let name in ['bg.jpg', 'bg.jpeg', 'bg.png', 'bg.webp', 'bg-1.jpg', 'bg-2.jpg', 'bg-3.jpg', 'bg-4.jpg', 'bg-5.jpg', 'bg-6.jpg', 'bg-1.png', 'bg-2.png', 'bg-3.png']) {
+		if (fs.access(bg_dir + '/' + name))
+			push(wallpapers, { url: media + '/background/' + name, title: name });
+	}
+	if (!length(wallpapers)) {
+		const wp_url = trim(uci.get('lusion', 'main', 'wallpaper_url') ?? '');
+		if (match(wp_url, /^https?:\/\//))
+			push(wallpapers, { url: wp_url, title: '自定义壁纸', dynamic: true });
+	}
+	const wallpapers_json = replace(sprintf('%J', wallpapers), /</g, '\\u003c');
+
+	let lusion_css_v = 'dev';
+	const ver_raw = trim(fs.readfile('/usr/share/lusion/version') ?? '');
+	if (match(ver_raw, /^[0-9A-Za-z._-]{1,40}$/))
+		lusion_css_v = ver_raw;
+	const css_st = fs.stat('/www' + media + '/lusion.css');
+	if (css_st?.mtime)
+		lusion_css_v += '-' + css_st.mtime + (css_st.size ? '-' + css_st.size : '');
+
+	http.prepare_content('text/html; charset=UTF-8');
+-%}
+<!DOCTYPE html>
+<html lang="{{ dispatcher.lang }}" data-theme="light" data-darkmode="false" class="ls-login-html">
+	<head>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+		<meta name="darkreader-lock">
+		<title>{{ hostname }} · 登录</title>
+		<link rel="icon" href="{{ media }}/logo.svg" type="image/svg+xml">
+		<script>
+			(function () {
+				try {
+					var m = localStorage.getItem('lusion-mode') || 'auto';
+					var dark = m === 'dark' || (m === 'auto' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+					var r = document.documentElement;
+					r.setAttribute('data-theme', dark ? 'dark' : 'light');
+					r.setAttribute('data-darkmode', String(!!dark));
+				} catch (e) {}
+			})();
+		</script>
+		<link rel="stylesheet" href="{{ media }}/lusion.css?v={{ lusion_css_v }}">
+	</head>
+	<body class="ls-login-body" data-gradient="0">
+		<div class="ls-login-bg" aria-hidden="true">
+			<div class="ls-login-gradient"></div>
+			<div id="ls-photo-a" class="ls-login-photo"></div>
+			<div id="ls-photo-b" class="ls-login-photo"></div>
+			<div class="ls-login-scrim"></div>
+		</div>
+
+		<main class="ls-login-stage">
+			<section class="ls-login-card" aria-label="路由器管理登录">
+				<header class="ls-login-head">
+					<div class="ls-login-brand">
+						<span class="ls-logo" aria-hidden="true">
+							<svg viewBox="0 0 48 48"><defs><linearGradient id="lsg-login" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5b7cfa"/><stop offset="1" stop-color="#8b5cf6"/></linearGradient></defs><rect width="48" height="48" rx="14" fill="url(#lsg-login)"/><path d="M24 11 L37 33.5 H11 Z" fill="none" stroke="#fff" stroke-width="3.2" stroke-linejoin="round"/><path d="M24 11 V33.5" stroke="#fff" stroke-width="2.2" stroke-linecap="round" opacity=".55"/></svg>
+						</span>
+						<div style="min-width:0">
+							<div class="ls-login-title">{{ brand_title }}</div>
+							<div class="ls-login-model">{{ hostname }}{% if (model): %} · {{ model }}{% endif %} · Lusion</div>
+						</div>
+					</div>
+					<div class="ls-login-mode" id="ls-login-mode" role="group" aria-label="深浅模式切换">
+						<button type="button" data-mode="light" title="日间模式" aria-label="日间模式">
+							<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+						</button>
+						<button type="button" data-mode="dark" title="夜间模式" aria-label="夜间模式">
+							<svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>
+						</button>
+					</div>
+				</header>
+
+				{% if (fuser): %}
+				<div class="ls-login-error" role="alert">
+					<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2.5 19.5h19L12 3zM12 9.5v4.5M12 17h.01"/></svg>
+					<span>{{ _('Invalid username and/or password! Please try again.') }}</span>
+				</div>
+				{% endif %}
+
+				<form method="post" autocomplete="on">
+					<div class="ls-login-field">
+						<label class="ls-login-label" for="luci_username">{{ _('Username') }}</label>
+						<div class="ls-login-box">
+							<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></svg>
+							<input id="luci_username" type="text" name="luci_username" value="{{ entityencode(duser, true) }}" autocomplete="username" placeholder="root" required>
+						</div>
+					</div>
+					<div class="ls-login-field">
+						<label class="ls-login-label" for="luci_password">{{ _('Password') }}</label>
+						<div class="ls-login-box">
+							<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="9" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+							<input id="luci_password" type="password" name="luci_password" autocomplete="current-password" placeholder="请输入管理密码">
+							<button type="button" id="ls-pwd-toggle" class="ls-pwd-toggle" aria-label="显示或隐藏密码" title="显示密码">
+								<svg class="ico-eye" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+								<svg class="ico-eye-off" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18M10.6 10.6a2.5 2.5 0 0 0 3.4 3.4M6.5 6.8C4 8.5 2 12 2 12s3.8 6.5 10 6.5c1.8 0 3.4-.5 4.9-1.2M14.2 5.7C18.5 6.7 22 12 22 12s-1.2 2.1-3.2 3.8"/></svg>
+							</button>
+						</div>
+					</div>
+					<button type="submit" class="ls-login-submit">
+						<span>{{ _('Log in') }}</span>
+						<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+					</button>
+				</form>
+			</section>
+		</main>
+
+		<footer class="ls-login-bar">
+			<span class="ls-login-credit">Powered by LuCI · Lusion</span>
+			<button type="button" id="ls-bg-next" class="ls-bg-btn" title="随机切换背景壁纸">
+				<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16M16 16h5v5"/></svg>
+				<span>换一张</span>
+			</button>
+		</footer>
+
+		<script>
+			(function () {
+				var root = document.documentElement;
+				var body = document.body;
+				var modeWrap = document.getElementById('ls-login-mode');
+				var pwd = document.getElementById('luci_password');
+				var user = document.getElementById('luci_username');
+				var pwdToggle = document.getElementById('ls-pwd-toggle');
+				var bgBtn = document.getElementById('ls-bg-next');
+				var layerA = document.getElementById('ls-photo-a');
+				var layerB = document.getElementById('ls-photo-b');
+				var GRADIENT_COUNT = 4;
+
+				function applyMode(dark) {
+					root.setAttribute('data-theme', dark ? 'dark' : 'light');
+					root.setAttribute('data-darkmode', String(!!dark));
+					if (!modeWrap) return;
+					var lBtn = modeWrap.querySelector('[data-mode="light"]');
+					var dBtn = modeWrap.querySelector('[data-mode="dark"]');
+					if (lBtn) lBtn.classList.toggle('is-active', !dark);
+					if (dBtn) dBtn.classList.toggle('is-active', !!dark);
+				}
+
+				applyMode(root.getAttribute('data-darkmode') === 'true');
+
+				if (modeWrap) {
+					modeWrap.addEventListener('click', function (ev) {
+						var btn = ev.target.closest('[data-mode]');
+						if (!btn) return;
+						var nextDark = btn.getAttribute('data-mode') === 'dark';
+						applyMode(nextDark);
+						try { localStorage.setItem('lusion-mode', nextDark ? 'dark' : 'light'); } catch (e) {}
+					});
+				}
+
+				if (pwdToggle && pwd) {
+					pwdToggle.addEventListener('click', function () {
+						var show = pwd.type === 'password';
+						pwd.type = show ? 'text' : 'password';
+						pwdToggle.classList.toggle('is-shown', show);
+						pwdToggle.title = show ? '隐藏密码' : '显示密码';
+						pwd.focus();
+					});
+				}
+
+				var wallpapers = {{ wallpapers_json }};
+				var gradIdx = Math.floor(Math.random() * GRADIENT_COUNT);
+				var wpIdx = -1;
+				var activeLayer = 0;
+				var loading = false;
+
+				function setGradient(idx) {
+					gradIdx = ((idx % GRADIENT_COUNT) + GRADIENT_COUNT) % GRADIENT_COUNT;
+					body.setAttribute('data-gradient', String(gradIdx));
+				}
+
+				function showWallpaper(idx) {
+					if (!wallpapers.length || loading) {
+						body.classList.remove('has-photo');
+						if (layerA) layerA.classList.remove('is-visible');
+						if (layerB) layerB.classList.remove('is-visible');
+						setGradient(gradIdx + 1);
+						return;
+					}
+					idx = ((idx % wallpapers.length) + wallpapers.length) % wallpapers.length;
+					var item = wallpapers[idx];
+					var url = item.url + (item.dynamic ? ((item.url.indexOf('?') === -1 ? '?' : '&') + '_t=' + Date.now()) : '');
+					loading = true;
+					if (bgBtn) bgBtn.classList.add('is-loading');
+
+					var settled = false;
+					var img = new Image();
+					var timer = setTimeout(function () {
+						if (settled) return;
+						settled = true;
+						loading = false;
+						if (bgBtn) bgBtn.classList.remove('is-loading');
+						body.classList.remove('has-photo');
+						setGradient(gradIdx + 1);
+					}, 5000);
+
+					img.onload = function () {
+						if (settled) return;
+						settled = true;
+						clearTimeout(timer);
+						loading = false;
+						wpIdx = idx;
+						var nextEl = activeLayer === 0 ? layerA : layerB;
+						var prevEl = activeLayer === 0 ? layerB : layerA;
+						activeLayer = 1 - activeLayer;
+						if (nextEl) {
+							nextEl.style.backgroundImage = 'url("' + url.replace(/"/g, '%22') + '")';
+							nextEl.classList.add('is-visible');
+						}
+						if (prevEl) prevEl.classList.remove('is-visible');
+						body.classList.add('has-photo');
+						if (bgBtn) {
+							bgBtn.classList.remove('is-loading');
+							bgBtn.title = item.title ? (item.title + ' · 点击换一张') : '点击换一张壁纸';
+						}
+					};
+					img.onerror = function () {
+						if (settled) return;
+						settled = true;
+						clearTimeout(timer);
+						loading = false;
+						if (bgBtn) bgBtn.classList.remove('is-loading');
+						body.classList.remove('has-photo');
+						setGradient(gradIdx + 1);
+					};
+					img.src = url;
+				}
+
+				setGradient(gradIdx);
+				if (wallpapers.length)
+					showWallpaper(Math.floor(Math.random() * wallpapers.length));
+
+				if (bgBtn) {
+					bgBtn.addEventListener('click', function () {
+						if (wallpapers.length && !loading) {
+							showWallpaper(wpIdx + 1);
+						} else if (!wallpapers.length) {
+							setGradient(gradIdx + 1);
+						}
+					});
+				}
+
+				if (user && !user.value) user.focus();
+				else if (pwd) pwd.focus();
+			})();
+		</script>
+	</body>
+</html>

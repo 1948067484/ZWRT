@@ -1,0 +1,22 @@
+#!/bin/sh
+# Register Lusion and select it only when no theme is set or the old Bootstrap
+# default is still active. Preserve any valid theme chosen by the user.
+
+if ! uci -q get luci.themes.Lusion >/dev/null 2>&1; then
+	uci set luci.themes.Lusion=/luci-static/lusion
+	uci commit luci
+fi
+
+current="$(uci -q get luci.main.mediaurlbase)"
+case "$current" in
+	""|"/luci-static/bootstrap")
+		uci set luci.main.mediaurlbase=/luci-static/lusion
+		uci commit luci
+		;;
+esac
+
+[ -d /etc/lusion ] || mkdir -p /etc/lusion
+[ -f /etc/config/lusion ] || touch /etc/config/lusion
+
+rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache 2>/dev/null
+exit 0
