@@ -4769,7 +4769,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +}
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279133-woe.c
-@@ -0,0 +1,5489 @@
+@@ -0,0 +1,5494 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE ZX279132 / ZX279133 Hardware Wi-Fi Offload Engine (WOE) Backend
@@ -5341,7 +5341,12 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 +	zte_woe_writel(p, ZX132_WOE_SDP0_LOC_DMAD, 0x00000801U);
 +	zte_woe_writel(p, ZX132_WOE_SDP1_LOC_DMAD, 0x00002801U);
 +	zte_woe_writel(p, ZX132_WOE_TX_TRIGGER_THD, 0x00000010U);
-+	zte_woe_writel(p, ZX132_WOE_TX_TRIGGER_TIMEOUT, 0x00002710U);
++	/*
++	 * 50 us HW TX doorbell batch timeout (1 us/tick, matching ZX279133
++	 * ZX133_WOE_TX_TRIG_TO = 0x32). The old 0x2710 (10 ms) stalled every
++	 * sub-16-packet burst (ICMP, TCP ACKs, video frame tails) by ~10 ms.
++	 */
++	zte_woe_writel(p, ZX132_WOE_TX_TRIGGER_TIMEOUT, 0x00000032U);
 +	zte_woe_writel(p, ZX132_WOE_TX_CPU_DMAD_INT_THD, 0x00000001U);
 +	/* Default CPU-DMAD recovery IRQ (BIT(1)); BIT(0)=0 for HW doorbell */
 +	zte_woe_writel(p, ZX132_WOE_TX_INT_CFG,
