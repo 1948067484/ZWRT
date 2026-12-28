@@ -81,7 +81,7 @@
 | **中兴 ZXHN G7615V2**<br>*(联通 FTTR `vid=77`)* | `zte_g7615v2` | ZX279133 (双核)<br>512M / 256M SPI-NAND | 多制式 10G PON + 1× 2.5G (`ZX279201`+`RTL8226B`) + 3× 1G + 双 USB + **Wi-Fi 6** + `zte-fttrd` | <kbd>🔵 测试中</kbd><br>TTL 需改引导变量（`16M @0x1700000 + 216M UBI`） | `sysupgrade.bin` + `initramfs.itb`<br>[TTL 刷机教程](docs/flashing/ttl-flash-g7615v2.md) |
 | **中兴 ZXHN F7615UV3b**<br>*(联通 FTTR `vid=63`)* | `zte_f7615uv3b` | ZX279133 (双核)<br>512M / 256M SPI-NAND | 多制式 10G PON + 1× 2.5G (`RTL8221B/8226B`) + 3× 1G + 双 USB + **Wi-Fi 6** (`MT7916`) | <kbd>🔵 测试中</kbd><br>TTL 需改引导变量（下行 FTTR 口暂未适配） | `sysupgrade.bin` + `initramfs.itb`<br>[TTL 刷机教程](docs/flashing/ttl-flash-f7615uv3b.md) |
 | **创维 Skyworth SK-D849N CU**<br>*(联通版 `vid=2`)* | `skyworth_sk-d849n-cu` | ZX279133 (双核)<br>512M / 256M SPI-NAND | 10G PON + 1× 2.5G (`RTL8221B`) + 3× 1G + 双 USB + 可选 **Wi-Fi 6** (`MT7916`) | <kbd>🔵 测试中</kbd><br>TTL 需改引导变量（默认未勾无线包，带无线卡机器可在 `menuconfig` 勾选 `mt76`） | `sysupgrade.bin` + `initramfs.itb`<br>[TTL 刷机教程](docs/flashing/ttl-flash-sk-d849n-cu.md) |
-| **创维 Skyworth SK-D849N CM**<br>*(移动版 `vid=2`)* | `skyworth_sk-d849n-cm` | ZX279133 (双核)<br>512M / 256M SPI-NAND | GPON/XG-PON + 1× 2.5G (`RTL8226/8221B`) + 3× 1G + 双 USB + **Wi-Fi 6** (`MT7916`) | <kbd>🟢 已验证</kbd><br>原厂 `zxboot-ubi`，196M 拼接 UBI，6 个原厂分区只读；`zwrt-ppu-selftest` 9 PASS / 0 FAIL |整机 DTS 按本机原厂 stock DTB（`vid=2`，13 LED / 3 键）整理；196M `ubiconcat` 分区与 SK-D847N 对齐（分区偏移/只读保护区完全一致）；首版仅提供 `initramfs.itb`，待真机持久化写入与回退验证后放开 `sysupgrade.bin` | **仅 `initramfs.itb`**<br>[TTL 刷机教程](docs/flashing/ttl-flash-sk-d849n-cm.md) |
+| **创维 Skyworth SK-D849N CM**<br>*(移动版 `vid=2`)* | `skyworth_sk-d849n-cm` | ZX279133 (双核)<br>512M / 256M SPI-NAND | GPON/XG-PON + 1× 2.5G (`RTL8226/8221B`) + 3× 1G + 双 USB + **Wi-Fi 6** (`MT7916`) | <kbd>🟢 已验证</kbd><br>原厂 `zxboot-ubi`，196M 拼接 UBI，6 个原厂分区只读；`zwrt-ppu-selftest` 9 PASS / 0 FAIL | `sysupgrade.bin` + `initramfs.itb`<br>[TTL 刷机教程](docs/flashing/ttl-flash-sk-d849n-cm.md) |
 | **中移铁通 CMDC DCMG150**<br>*(Combo PON + FTTR)* | `cmdc_dcmg150` | ZX279133 (双核)<br>512M / 256M 并行 NAND | Combo PON + 1× 2.5G (`ZX279201A`+`YT8821`) + 3× 1G + `UX3326C` FTTR + **Wi-Fi 6** | <kbd>🟡 部分可用</kbd><br>已验证持久化及冷启动（185 MiB UBI），[已知问题](docs/flashing/ttl-flash-dcmg150.md#九已知问题) | `sysupgrade.bin` + `initramfs.itb`<br>[安装与恢复指南](docs/flashing/ttl-flash-dcmg150.md) |
 | **中国移动 FXM6000**<br>*(繁星 FTTR 主网关)* | `cmcc_fxm6000` | ZX279133 (双核)<br>512M / 256M 并行 NAND | XG-PON + 1× 2.5G (`ZX279201`+`YT8821C`) + 3× 1G + USB 3.0 + `UX3326` FTTR + **Wi-Fi 6** | <kbd>🟢 已验证</kbd><br>真机实测通过（并行 NAND 免改引导 `zxboot-ubi`，185 MiB UBI + `zwrt-ppu-selftest` 全绿） | `sysupgrade.bin` + `initramfs.itb`<br>[TTL 刷机教程](docs/flashing/ttl-flash-fxm6000.md) |
 | **中兴 ZXHN G7611V2**<br>*(`vid=81` 千兆 FTTR)* | `zte_g7611v2` | ZX279133 (双核)<br>512M / 256M SPI-NAND | 10G PON + 4× 1G + 双 USB + `ZX279201` 内部 FTTR + **Wi-Fi 6** (`MT7916`) | <kbd>🧪 仅内存版</kbd><br>全原厂分区只读保护，供 TFTP 内存启动测试 | **仅 `initramfs.itb`**<br>[TFTP 内存启动说明](docs/flashing/README.md) |
@@ -185,4 +185,12 @@ ZWRT 的持续演进离不开上游开源社区的技术积累，也离不开众
 
 ### 4. 开源许可证
 
-本项目主体遵循 **[GPL-2.0-only](COPYING)** 开源许可证；仓库内收录的各独立软件包、固件与主题组件分别遵循其各自声明的开源许可证（GPL-2.0、Apache-2.0、BSD、MIT、AGPL-3.0 等）。
+本项目主体开源代码遵循 **[GPL-2.0-only](COPYING)** 开源许可证；仓库内收录的各独立开源软件包与主题组件分别遵循其各自声明的开源许可证（GPL-2.0、Apache-2.0、BSD、MIT、AGPL-3.0 等），**不包含下文第 5 节所述原厂专有二进制固件**。
+
+### 5. 原厂专有固件声明与免责说明
+
+本仓库中 [`package/firmware/zte/flies/zx279133-npu.bin`](package/firmware/zte/flies/zx279133-npu.bin) 以及同目录下源自中兴 SR1010 官方固件的其他专有二进制文件（包括 `sr1010-uboot.bin`、`sr1010-header.bin`，详见 [`package/firmware/zte/README.md`](package/firmware/zte/README.md)）均来源于 **中兴（ZTE）SR1010 官方固件**，其版权与知识产权归原版权方（中兴通讯股份有限公司）所有，**不属于本项目上述开源许可证的授权范围**。
+
+- **研究与学习用途**：本项目仅以嵌入式硬件研究、学习与技术验证为目的引用上述原厂固件，并非用于替代原厂官方固件分发。
+- **禁止二次开发私自分发与牟利**：本项目无权且未向任何第三方授予上述原厂专有二进制固件的再分发或商业使用许可。**禁止任何二次开发用户、衍生项目或个人私自分发上述固件文件，或将其用于任何形式的商业销售、付费打包、刷机牟利等行为**；因违反本声明私自分发或商业使用所引发的一切版权纠纷与法律合规责任，均由行为人自行承担，与本项目及维护者无关。
+- **侵权联系与删除**：如原版权方或相关权利人认为本仓库收录的上述二进制文件涉及侵权，请直接通过 **GitHub Issue** 联系维护者，核实后我们将第一时间从仓库中删除相关文件并清理对应引用。
