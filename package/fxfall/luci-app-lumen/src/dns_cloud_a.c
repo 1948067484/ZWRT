@@ -497,7 +497,9 @@ int lumen_dns_edgeone(bool is_del, const char *id, const char *ukey, const char 
 			return -1;
 		}
 		if (robj &&
-		    json_object_object_get_ex(robj, "Zones", &zarr) && json_object_array_length(zarr) > 0) {
+		    json_object_object_get_ex(robj, "Zones", &zarr) &&
+		    json_object_is_type(zarr, json_type_array) &&
+		    json_object_array_length(zarr) > 0) {
 			const char *zid = jstr(json_object_array_get_idx(zarr, 0), "ZoneId");
 			if (zid) snprintf(zone_id, sizeof(zone_id), "%s", zid);
 		}
@@ -520,7 +522,8 @@ int lumen_dns_edgeone(bool is_del, const char *id, const char *ukey, const char 
 		return -1;
 	}
 	if (robj &&
-	    json_object_object_get_ex(robj, "DnsRecords", &rarr)) {
+	    json_object_object_get_ex(robj, "DnsRecords", &rarr) &&
+	    json_object_is_type(rarr, json_type_array)) {
 		for (size_t i = 0; i < json_object_array_length(rarr); i++) {
 			struct json_object *it = json_object_array_get_idx(rarr, i);
 			const char *rid = jstr(it, "RecordId");

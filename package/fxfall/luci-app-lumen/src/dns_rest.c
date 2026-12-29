@@ -208,7 +208,7 @@ static int dns_dnsla(bool is_del, const char *id, const char *ukey,
 		lumen_http_resp_free(&lresp);
 		return -1;
 	}
-	if (json_object_object_get_ex(lresp.json, "data", &data) &&
+	if (json_object_object_get_ex(lresp.json, "data", &data) && data &&
 	    json_object_object_get_ex(data, "results", &results) &&
 	    json_object_is_type(results, json_type_array)) {
 		for (size_t i = 0; i < json_object_array_length(results); i++) {
@@ -304,7 +304,7 @@ static int dns_westcn(bool is_del, const char *id, const char *ukey,
 		lumen_http_resp_free(&lresp);
 		return -1;
 	}
-	if (json_object_object_get_ex(lresp.json, "data", &dobj) &&
+	if (json_object_object_get_ex(lresp.json, "data", &dobj) && dobj &&
 	    json_object_object_get_ex(dobj, "items", &items) &&
 	    json_object_is_type(items, json_type_array)) {
 		for (size_t i = 0; i < json_object_array_length(items); i++) {
@@ -756,7 +756,7 @@ static int dns_namesilo(bool is_del, const char *id, const char *ukey,
 	char rrid[96] = {0};
 	struct json_object *rep = NULL, *lcodev = NULL, *rarr = NULL;
 	bool lok = lrc == 0 && lresp.ok && lresp.json &&
-	           json_object_object_get_ex(lresp.json, "reply", &rep) &&
+	           json_object_object_get_ex(lresp.json, "reply", &rep) && rep &&
 	           json_object_object_get_ex(rep, "code", &lcodev) &&
 	           json_object_get_int(lcodev) == 300;
 	if (!lok) {

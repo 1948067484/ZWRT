@@ -107,8 +107,10 @@ int lumen_dns_huaweicloud(bool is_del, const char *id, const char *ukey,
 	char rec_id[96] = {0};
 	struct json_object *rarr = NULL;
 	bool lok = lrc == 0 && lresp.ok && lresp.json &&
+	           jstr2(lresp.json, "code") == NULL &&
+	           jstr2(lresp.json, "error_code") == NULL &&
 	           json_object_object_get_ex(lresp.json, "recordsets", &rarr) &&
-	           json_object_is_type(rarr, json_type_array);
+	           (!rarr || json_object_is_type(rarr, json_type_array));
 	if (!lok) {
 		if (err && err_sz)
 			snprintf(err, err_sz, "HuaweiCloud list HTTP %ld: %.160s",
@@ -116,7 +118,7 @@ int lumen_dns_huaweicloud(bool is_del, const char *id, const char *ukey,
 		lumen_http_resp_free(&lresp);
 		return -1;
 	}
-	{
+	if (rarr) {
 		for (size_t i = 0; i < json_object_array_length(rarr); i++) {
 			struct json_object *it = json_object_array_get_idx(rarr, i);
 			const char *nm = jstr2(it, "name");
@@ -207,7 +209,7 @@ int lumen_dns_baiducloud(bool is_del, const char *id, const char *ukey,
 	bool lok = lrc == 0 && lresp.ok && lresp.json &&
 	           jstr2(lresp.json, "code") == NULL &&
 	           json_object_object_get_ex(lresp.json, "result", &rarr) &&
-	           json_object_is_type(rarr, json_type_array);
+	           (!rarr || json_object_is_type(rarr, json_type_array));
 	if (!lok) {
 		if (err && err_sz)
 			snprintf(err, err_sz, "BaiduCloud list HTTP %ld: %.160s",
@@ -215,7 +217,7 @@ int lumen_dns_baiducloud(bool is_del, const char *id, const char *ukey,
 		lumen_http_resp_free(&lresp);
 		return -1;
 	}
-	{
+	if (rarr) {
 		for (size_t i = 0; i < json_object_array_length(rarr); i++) {
 			struct json_object *it = json_object_array_get_idx(rarr, i), *idv = NULL;
 			const char *idom = jstr2(it, "domain");
@@ -467,7 +469,7 @@ int lumen_dns_volcengine(bool is_del, const char *id, const char *ukey,
 		lumen_http_resp_free(&zresp);
 		return -1;
 	}
-	if (json_object_object_get_ex(zresp.json, "Result", &res) &&
+	if (json_object_object_get_ex(zresp.json, "Result", &res) && res &&
 	    json_object_object_get_ex(res, "Zones", &zarr) &&
 	    json_object_is_type(zarr, json_type_array)) {
 		for (size_t i = 0; i < json_object_array_length(zarr); i++) {
