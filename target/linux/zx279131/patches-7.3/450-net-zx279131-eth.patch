@@ -10,7 +10,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 ---
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279131-eth.c
-@@ -0,0 +1,3484 @@
+@@ -0,0 +1,3541 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE ZX279131 PP/SW + 4x internal GE PHY Ethernet driver.
@@ -2971,9 +2971,66 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +				       "regw %x <- %08x (read %08x)\n", opc, idx,
 +				       readl(o->g->pp + opc));
 +		ret = len;
++	} else if ((!strcmp(tok[0], "aclw") && nt >= 4) ||
++		   (!strcmp(tok[0], "aclr") && nt >= 3)) {
++		void __iomem *acl;
++		u32 off;
++		if (kstrtou32(tok[1], 16, &off) ||
++		    kstrtou32(tok[2], 16, &n) || n == 0 || n > 18 ||
++		    off > 0x200000 || n * 4 > 0x200000 - off) {
++			ret = -EINVAL;
++			goto out;
++		}
++		acl = ioremap(0x9a000000, 0x200000);
++		if (!acl) {
++			ret = -ENOMEM;
++			goto out;
++		}
++		if (!strcmp(tok[0], "aclw")) {
++			if (nt < 3 + (int)n) {
++				iounmap(acl);
++				ret = -EINVAL;
++				goto out;
++			}
++			for (i = 0; i < (int)n; i++) {
++				if (kstrtou32(tok[3 + i], 16, &data[i])) {
++					iounmap(acl);
++					ret = -EINVAL;
++					goto out;
++				}
++			}
++			for (i = 0; i < (int)n; i++)
++				writel(data[i], acl + off + 4 * i);
++			mb();
++			o->raw_len = scnprintf(o->raw_buf, sizeof(o->raw_buf),
++					       "aclw off=%x n=%u -> ok\n", off, n);
++		} else {
++			o->raw_len = scnprintf(o->raw_buf, sizeof(o->raw_buf),
++					       "aclr off=%x n=%u:", off, n);
++			for (i = 0; i < (int)n; i++)
++				o->raw_len += scnprintf(o->raw_buf + o->raw_len,
++					sizeof(o->raw_buf) - o->raw_len, " %08x",
++					readl(acl + off + 4 * i));
++			o->raw_len += scnprintf(o->raw_buf + o->raw_len,
++					sizeof(o->raw_buf) - o->raw_len, "\n");
++		}
++		iounmap(acl);
++		ret = len;
++	} else if (!strcmp(tok[0], "aclz")) {
++		void __iomem *acl = ioremap(0x9a000000, 0x200000);
++		if (!acl) {
++			ret = -ENOMEM;
++			goto out;
++		}
++		memset_io(acl, 0, 0x200000);
++		mb();
++		iounmap(acl);
++		o->raw_len = scnprintf(o->raw_buf, sizeof(o->raw_buf),
++				       "aclz -> ok\n");
++		ret = len;
 +	} else {
 +		o->raw_len = scnprintf(o->raw_buf, sizeof(o->raw_buf),
-+				       "usage: w|r|reg|regw ...\n");
++				       "usage: w|r|reg|regw|aclw|aclr|aclz ...\n");
 +		ret = len;
 +	}
 +out:
