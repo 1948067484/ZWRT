@@ -91,5 +91,6 @@ done
 sed "/'wan6'/,\$s/'lan5'/'@wan'/" network >config/network
 test_port custom skip
 sed "s/'dhcp'/'pppoe'/" network >config/network
-sed -i "s/'netdev'/'timer'/" system
+sed "s/'netdev'/'timer'/" system >system.tmp
+mv system.tmp system
 test_port keep-options migrate
