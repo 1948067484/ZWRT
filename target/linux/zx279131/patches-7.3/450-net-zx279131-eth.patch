@@ -10,7 +10,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 ---
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279131-eth.c
-@@ -0,0 +1,3342 @@
+@@ -0,0 +1,3668 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE ZX279131 PP/SW + 4x internal GE PHY Ethernet driver.
@@ -28,11 +28,13 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +#include <linux/device.h>
 +#include <linux/dma-mapping.h>
 +#include <linux/etherdevice.h>
++#include <linux/fs.h>
 +#include <linux/if_ether.h>
 +#include <linux/if_bridge.h>
 +#include <linux/interrupt.h>
 +#include <linux/io.h>
 +#include <linux/kernel.h>
++#include <linux/kstrtox.h>
 +#include <linux/module.h>
 +#include <linux/mutex.h>
 +#include <linux/seq_file.h>
@@ -47,6 +49,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +#include <linux/rcupdate.h>
 +#include <linux/rtnetlink.h>
 +#include <linux/skbuff.h>
++#include <linux/slab.h>
 +#include <linux/spinlock.h>
 +#include <linux/string.h>
 +#include <linux/swab.h>
@@ -315,7 +318,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +/*
 + * The ZX279131 SBRG port-control register carries the 10-port source-MAC
 + * clear mask in bits 10..19 and the self-clearing clear strobe in bit 20
-+ * (TM logical registers 1/2 in the SBRG register table).  This is the
++ * (tm.ko logical registers 1/2 in its SBRG register table).  This is the
 + * 10-port layout corresponding to ZX279128S's FLUSH_PORTS/FLUSH fields.
 + */
 +static void zx_sw_flush_fdb(struct zx_eth *g)
@@ -1992,6 +1995,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +
 +struct zx_pp_offload {
 +	struct zx_eth *g;
++	void __iomem *acl_base;
 +	struct mutex lock;
 +	struct hlist_head buckets[ZX_PP_OFFLOAD_HASH_BUCKETS];
 +	struct list_head active_flows;
@@ -2015,7 +2019,121 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	u64 deleted;
 +	u64 failed;
 +	struct dentry *debugfs_dir;
++	char raw_buf[2048];
++	size_t raw_len;
 +};
++
++#define ZX_PP_ACL_RAM_PHYS	0x9a000000UL
++#define ZX_PP_ACL_RAM_SIZE	0x200000UL
++#define ZX_PP_ACL_SLOT_SIZE	0x50
++
++static void __iomem *zx_pp_acl_slot(struct zx_pp_offload *o, u16 idx)
++{
++	u32 off;
++
++	if (!o->acl_base)
++		return NULL;
++	off = ((u32)(idx & 0x1f) * ZX_PP_ACL_SLOT_SIZE) +
++	      (((u32)idx >> 5) << 12);
++	if (off + ZX_PP_ACL_SLOT_SIZE > ZX_PP_ACL_RAM_SIZE)
++		return NULL;
++	return o->acl_base + off;
++}
++
++/*
++ * Pack an exact-match IPv4 TCP/UDP rule into the 43-byte local form expected
++ * by the stock cla_set_ipv4_hash_table() repacker.  The hardware slot stores
++ * that local form byte-reversed with a 2-bit shift (42 bytes plus the
++ * trailing byte derived from local[0]).
++ *
++ * The header/tail enable bits come from the hardware-verified T60G
++ * acceptance slot.  MACs are installed through the RX MAC tables and are not
++ * part of this ACL entry.  In the local buffer, LSB-first field offsets are:
++ *   0x6e: ip_proto (8)      0x7e: src_ip (32)
++ *   0x9e: dst_ip (32)       0xbe: sport (16)      0xce: dport (16)
++ * Note that src/dst order here is the reverse of the internal CLA key d[].
++ */
++#define ZX_PP_ACL_LOCAL_SIZE	43
++
++static void zx_pp_acl_set_bits8(u8 *buf, u32 bit, u32 val, u32 nbits)
++{
++	u32 i;
++
++	for (i = 0; i < nbits; i++) {
++		u32 p = bit + i;
++		u8 m = 1u << (p & 7);
++
++		if ((val >> i) & 1)
++			buf[p >> 3] |= m;
++		else
++			buf[p >> 3] &= ~m;
++	}
++}
++
++static int zx_pp_acl_extern_write(struct zx_pp_offload *o, u16 idx,
++				  u32 src_ip, u32 dst_ip, u8 ip_proto,
++				  u16 sport, u16 dport, int in_port, int out_port)
++{
++	static const u8 local_template[ZX_PP_ACL_LOCAL_SIZE] = {
++		0x84, 0x40, 0x00, 0x40, 0x00, 0x80, 0x00, 0x38,
++		0x04, 0x00, 0x04, 0x04, 0x00, 0x40, 0x04, 0x00,
++		0x2a, 0x70, 0xa1, 0x01, 0x2a, 0xb0, 0xb7, 0x01,
++		0x10, 0x67, 0x0c, 0x35, 0x00, 0x00, 0x00, 0x80,
++		0x2c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00,
++		0x00, 0x00, 0x01,
++	};
++	u8 local[ZX_PP_ACL_LOCAL_SIZE];
++	u8 hw[ZX_PP_ACL_LOCAL_SIZE];
++	void __iomem *slot;
++	u32 w;
++	int i;
++
++	/* Other in/out port encodings still need hardware validation. */
++	if (in_port != 0 || out_port != 1)
++		return -EOPNOTSUPP;
++	if (ip_proto != IPPROTO_TCP && ip_proto != IPPROTO_UDP)
++		return -EOPNOTSUPP;
++	slot = zx_pp_acl_slot(o, idx);
++	if (!slot)
++		return -ENXIO;
++
++	memcpy(local, local_template, sizeof(local));
++	zx_pp_acl_set_bits8(local, 0x6e, ip_proto, 8);
++	zx_pp_acl_set_bits8(local, 0x7e, src_ip >> 16, 16);
++	zx_pp_acl_set_bits8(local, 0x8e, src_ip & 0xffff, 16);
++	zx_pp_acl_set_bits8(local, 0x9e, dst_ip >> 16, 16);
++	zx_pp_acl_set_bits8(local, 0xae, dst_ip & 0xffff, 16);
++	zx_pp_acl_set_bits8(local, 0xbe, sport, 16);
++	zx_pp_acl_set_bits8(local, 0xce, dport, 16);
++
++	/* cla_set_ipv4_hash_table(): dest[i] = (L[41-i]>>2) | (L[42-i]<<6). */
++	for (i = 0; i < 42; i++)
++		hw[i] = ((local[41 - i] >> 2) |
++			 ((local[42 - i] & 3) << 6)) & 0xff;
++	hw[42] = (local[0] << 6) & 0xff;
++
++	memset_io(slot, 0, ZX_PP_ACL_SLOT_SIZE);
++	for (i = 0; i < 10; i++) {
++		w = (u32)hw[4 * i] | ((u32)hw[4 * i + 1] << 8) |
++		    ((u32)hw[4 * i + 2] << 16) |
++		    ((u32)hw[4 * i + 3] << 24);
++		writel(w, slot + 4 * i);
++	}
++	writew((u16)hw[40] | ((u16)hw[41] << 8), slot + 40);
++	writeb(hw[42], slot + 42);
++	mb();
++	return 0;
++}
++
++static void zx_pp_acl_extern_clear(struct zx_pp_offload *o, u16 idx)
++{
++	void __iomem *slot = zx_pp_acl_slot(o, idx);
++
++	if (slot) {
++		memset_io(slot, 0, ZX_PP_ACL_SLOT_SIZE);
++		mb();
++	}
++}
 +
 +static int zx_pp_cla_write(struct zx_eth *g, u32 opc, u32 idx,
 +			   const u32 *data, int nwords)
@@ -2410,6 +2528,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	u32 z1[2] = {0};
 +
 +	zx_pp_cla_hash_write(o->g, f->bank, f->hash, zero, 18);
++	zx_pp_acl_extern_clear(o, f->hash);
 +	zx_pp_cla_write(o->g, 0x1c, f->hash + 1, z1, 2);
 +	zx_pp_cla_write(o->g, 0x1d + f->bank, f->hash, zero, 1);
 +	if (f->nh_idx < ZX_PP_OFFLOAD_NH_SLOTS)
@@ -2658,6 +2777,10 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +		if (!ret)
 +			ret = zx_pp_cla_hash_write(o->g, f->bank, hash, d, 18);
 +	}
++	if (!ret)
++		ret = zx_pp_acl_extern_write(o, f->hash, src_ip, dst_ip,
++					     ip_proto, sport, dport,
++					     priv->in_port, out_port);
 +	if (ret) {
 +		clear_bit(hash, o->hash_bitmap);
 +		goto err;
@@ -2866,6 +2989,198 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	.release = single_release,
 +};
 +
++/*
++ * Raw PP CLA debugfs interface:
++ *   echo "r <opc_hex> <idx_hex> <n>" | tee raw  -> cat raw
++ *   echo "w <opc_hex> <idx_hex> <n> <d0> ... <d(n-1)>" | tee raw
++ *   echo "reg <off_hex>" | tee raw ; echo "regw <off_hex> <val_hex>" | tee raw
++ * All values are hexadecimal.
++ */
++static ssize_t zx_pp_offload_raw_write(struct file *file,
++				       const char __user *ubuf, size_t len,
++				       loff_t *ppos)
++{
++	struct zx_pp_offload *o = file->private_data;
++	char *kbuf, *p, *t;
++	char *tok[32];
++	int nt = 0, ret = 0;
++	u32 opc = 0, idx = 0, n = 0, data[18];
++	int i;
++
++	if (len > 1024 || len == 0)
++		return -EINVAL;
++	kbuf = kmalloc(len + 1, GFP_KERNEL);
++	if (!kbuf)
++		return -ENOMEM;
++	if (copy_from_user(kbuf, ubuf, len)) {
++		kfree(kbuf);
++		return -EFAULT;
++	}
++	kbuf[len] = '\0';
++	p = kbuf;
++	while ((t = strsep(&p, " \t\r\n")) && nt < 32) {
++		if (*t)
++			tok[nt++] = t;
++	}
++	if (nt < 1) {
++		ret = -EINVAL;
++		goto out;
++	}
++	if (!strcmp(tok[0], "w") && nt >= 5) {
++		if (kstrtou32(tok[1], 16, &opc) ||
++		    kstrtou32(tok[2], 16, &idx) ||
++		    kstrtou32(tok[3], 16, &n) || n == 0 || n > 18 ||
++		    nt < 4 + (int)n) {
++			ret = -EINVAL;
++			goto out;
++		}
++		for (i = 0; i < (int)n; i++) {
++			if (kstrtou32(tok[4 + i], 16, &data[i])) {
++				ret = -EINVAL;
++				goto out;
++			}
++		}
++		mutex_lock(&o->lock);
++		ret = zx_pp_cla_write_words(o->g, opc, idx, data, n);
++		mutex_unlock(&o->lock);
++		o->raw_len = scnprintf(o->raw_buf, sizeof(o->raw_buf),
++				       "w opc=%x idx=%x n=%u -> %d\n",
++				       opc, idx, n, ret);
++		ret = len;
++	} else if (!strcmp(tok[0], "r") && nt >= 4) {
++		if (kstrtou32(tok[1], 16, &opc) ||
++		    kstrtou32(tok[2], 16, &idx) ||
++		    kstrtou32(tok[3], 16, &n) || n == 0 || n > 18) {
++			ret = -EINVAL;
++			goto out;
++		}
++		memset(data, 0, sizeof(data));
++		mutex_lock(&o->lock);
++		ret = zx_pp_cla_read_words(o->g, opc | 0x40, idx, data, n);
++		mutex_unlock(&o->lock);
++		o->raw_len = scnprintf(o->raw_buf, sizeof(o->raw_buf),
++				       "r opc=%x idx=%x n=%u -> %d:",
++				       opc, idx, n, ret);
++		if (!ret)
++			for (i = 0; i < (int)n; i++)
++				o->raw_len += scnprintf(o->raw_buf + o->raw_len,
++					sizeof(o->raw_buf) - o->raw_len, " %08x", data[i]);
++		o->raw_len += scnprintf(o->raw_buf + o->raw_len,
++				sizeof(o->raw_buf) - o->raw_len, "\n");
++		ret = len;
++	} else if (!strcmp(tok[0], "reg") && nt >= 2) {
++		if (kstrtou32(tok[1], 16, &opc)) {
++			ret = -EINVAL;
++			goto out;
++		}
++		o->raw_len = scnprintf(o->raw_buf, sizeof(o->raw_buf),
++				       "reg %x = %08x\n", opc,
++				       readl(o->g->pp + opc));
++		ret = len;
++	} else if (!strcmp(tok[0], "regw") && nt >= 3) {
++		if (kstrtou32(tok[1], 16, &opc) || kstrtou32(tok[2], 16, &idx)) {
++			ret = -EINVAL;
++			goto out;
++		}
++		mutex_lock(&o->lock);
++		writel(idx, o->g->pp + opc);
++		mutex_unlock(&o->lock);
++		o->raw_len = scnprintf(o->raw_buf, sizeof(o->raw_buf),
++				       "regw %x <- %08x (read %08x)\n", opc, idx,
++				       readl(o->g->pp + opc));
++		ret = len;
++	} else if ((!strcmp(tok[0], "aclw") && nt >= 4) ||
++		   (!strcmp(tok[0], "aclr") && nt >= 3)) {
++		void __iomem *acl;
++		u32 off;
++		if (kstrtou32(tok[1], 16, &off) ||
++		    kstrtou32(tok[2], 16, &n) || n == 0 || n > 18 ||
++		    (off & 3) || off > 0x200000 ||
++		    n * 4 > 0x200000 - off) {
++			ret = -EINVAL;
++			goto out;
++		}
++		acl = ioremap(0x9a000000, 0x200000);
++		if (!acl) {
++			ret = -ENOMEM;
++			goto out;
++		}
++		if (!strcmp(tok[0], "aclw")) {
++			if (nt < 3 + (int)n) {
++				iounmap(acl);
++				ret = -EINVAL;
++				goto out;
++			}
++			for (i = 0; i < (int)n; i++) {
++				if (kstrtou32(tok[3 + i], 16, &data[i])) {
++					iounmap(acl);
++					ret = -EINVAL;
++					goto out;
++				}
++			}
++			for (i = 0; i < (int)n; i++)
++				writel(data[i], acl + off + 4 * i);
++			mb();
++			o->raw_len = scnprintf(o->raw_buf, sizeof(o->raw_buf),
++					       "aclw off=%x n=%u -> ok\n", off, n);
++		} else {
++			o->raw_len = scnprintf(o->raw_buf, sizeof(o->raw_buf),
++					       "aclr off=%x n=%u:", off, n);
++			for (i = 0; i < (int)n; i++)
++				o->raw_len += scnprintf(o->raw_buf + o->raw_len,
++					sizeof(o->raw_buf) - o->raw_len, " %08x",
++					readl(acl + off + 4 * i));
++			o->raw_len += scnprintf(o->raw_buf + o->raw_len,
++					sizeof(o->raw_buf) - o->raw_len, "\n");
++		}
++		iounmap(acl);
++		ret = len;
++	} else if (!strcmp(tok[0], "aclz")) {
++		void __iomem *acl = ioremap(0x9a000000, 0x200000);
++		if (!acl) {
++			ret = -ENOMEM;
++			goto out;
++		}
++		memset_io(acl, 0, 0x200000);
++		mb();
++		iounmap(acl);
++		o->raw_len = scnprintf(o->raw_buf, sizeof(o->raw_buf),
++				       "aclz -> ok\n");
++		ret = len;
++	} else {
++		o->raw_len = scnprintf(o->raw_buf, sizeof(o->raw_buf),
++				       "usage: w|r|reg|regw|aclw|aclr|aclz ...\n");
++		ret = len;
++	}
++out:
++	kfree(kbuf);
++	if (ret < 0) {
++		o->raw_len = scnprintf(o->raw_buf, sizeof(o->raw_buf),
++				       "error %d\n", ret);
++	}
++	return ret;
++}
++
++static ssize_t zx_pp_offload_raw_read(struct file *file, char __user *buf,
++				      size_t count, loff_t *ppos)
++{
++	struct zx_pp_offload *o = file->private_data;
++	ssize_t ret2;
++
++	mutex_lock(&o->lock);
++	ret2 = simple_read_from_buffer(buf, count, ppos, o->raw_buf,
++				       o->raw_len);
++	mutex_unlock(&o->lock);
++	return ret2;
++}
++
++static const struct file_operations zx_pp_offload_raw_fops = {
++	.owner = THIS_MODULE,
++	.open = simple_open,
++	.read = zx_pp_offload_raw_read,
++	.write = zx_pp_offload_raw_write,
++};
++
 +static int zx_pp_offload_init(struct zx_eth *g)
 +{
 +	struct zx_pp_offload *o;
@@ -2874,6 +3189,9 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	if (!o)
 +		return -ENOMEM;
 +	o->g = g;
++	o->acl_base = ioremap(ZX_PP_ACL_RAM_PHYS, ZX_PP_ACL_RAM_SIZE);
++	if (o->acl_base)
++		memset_io(o->acl_base, 0, ZX_PP_ACL_RAM_SIZE);
 +	mutex_init(&o->lock);
 +	for (int i = 0; i < ZX_PP_OFFLOAD_HASH_BUCKETS; i++)
 +		INIT_HLIST_HEAD(&o->buckets[i]);
@@ -2890,13 +3208,16 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	o->debugfs_dir = debugfs_create_dir("zx279131_pp_offload", NULL);
 +	if (IS_ERR(o->debugfs_dir))
 +		o->debugfs_dir = NULL;
-+	if (o->debugfs_dir)
++	if (o->debugfs_dir) {
 +		debugfs_create_file("status", 0444, o->debugfs_dir, o,
 +				    &zx_pp_offload_debugfs_fops);
++		debugfs_create_file("raw", 0600, o->debugfs_dir, o,
++				    &zx_pp_offload_raw_fops);
++	}
 +	g->offload = o;
-+	dev_info(g->dev, "PP offload context ready (4048=%08x 4050=%08x 4088=%08x 408c=%08x 4174=%08x)\n",
++	dev_info(g->dev, "PP offload context ready (4048=%08x 4050=%08x 4088=%08x 408c=%08x 4174=%08x acl=%d)\n",
 +		 o->saved4048, o->saved4050, o->saved4088, o->saved408c,
-+		 o->saved4174);
++		 o->saved4174, !!o->acl_base);
 +	return 0;
 +}
 +
@@ -2912,6 +3233,11 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	o->enabled = false;
 +	zx_pp_sync_cla_mode_locked(o);
 +	mutex_unlock(&o->lock);
++	if (o->acl_base) {
++		memset_io(o->acl_base, 0, ZX_PP_ACL_RAM_SIZE);
++		iounmap(o->acl_base);
++		o->acl_base = NULL;
++	}
 +	g->offload = NULL;
 +	kfree(o);
 +}
