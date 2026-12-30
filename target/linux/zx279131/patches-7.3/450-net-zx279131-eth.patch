@@ -10,7 +10,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 ---
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279131-eth.c
-@@ -0,0 +1,3625 @@
+@@ -0,0 +1,3668 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE ZX279131 PP/SW + 4x internal GE PHY Ethernet driver.
@@ -2041,42 +2041,86 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +}
 +
 +/*
-+ * Bring-up external ACL table entry for the T60G acceptance tuple:
-+ * 192.168.6.133:40000 (src MAC 6c:94:66:5b:c4:8a) ->
-+ * 192.168.6.222:54321 (dst MAC dc:d8:7d:4d:1c:30), UDP, in_port 0 ->
-+ * out_port 1.  This 42-byte packed entry was verified on hardware; dynamic
-+ * key-to-external-table packing remains to be generalized.
++ * Pack an exact-match IPv4 TCP/UDP rule into the 43-byte local form expected
++ * by the stock cla_set_ipv4_hash_table() repacker.  The hardware slot stores
++ * that local form byte-reversed with a 2-bit shift (42 bytes plus the
++ * trailing byte derived from local[0]).
++ *
++ * The header/tail enable bits come from the hardware-verified T60G
++ * acceptance slot.  MACs are installed through the RX MAC tables and are not
++ * part of this ACL entry.  In the local buffer, LSB-first field offsets are:
++ *   0x6e: ip_proto (8)      0x7e: src_ip (32)
++ *   0x9e: dst_ip (32)       0xbe: sport (16)      0xce: dport (16)
++ * Note that src/dst order here is the reverse of the internal CLA key d[].
 + */
++#define ZX_PP_ACL_LOCAL_SIZE	43
++
++static void zx_pp_acl_set_bits8(u8 *buf, u32 bit, u32 val, u32 nbits)
++{
++	u32 i;
++
++	for (i = 0; i < nbits; i++) {
++		u32 p = bit + i;
++		u8 m = 1u << (p & 7);
++
++		if ((val >> i) & 1)
++			buf[p >> 3] |= m;
++		else
++			buf[p >> 3] &= ~m;
++	}
++}
++
 +static int zx_pp_acl_extern_write(struct zx_pp_offload *o, u16 idx,
 +				  u32 src_ip, u32 dst_ip, u8 ip_proto,
-+				  u16 sport, u16 dport, int in_port, int out_port,
-+				  const u8 *src_mac, const u8 *dst_mac)
++				  u16 sport, u16 dport, int in_port, int out_port)
 +{
-+	static const u32 entry[10] = {
-+		0x00000040, 0x000000c0, 0x00200b00, 0x430d0000,
-+		0x6d00c419, 0x68800aec, 0x01800a5c, 0x01010010,
-+		0x000e0100, 0x00100020,
++	static const u8 local_template[ZX_PP_ACL_LOCAL_SIZE] = {
++		0x84, 0x40, 0x00, 0x40, 0x00, 0x80, 0x00, 0x38,
++		0x04, 0x00, 0x04, 0x04, 0x00, 0x40, 0x04, 0x00,
++		0x2a, 0x70, 0xa1, 0x01, 0x2a, 0xb0, 0xb7, 0x01,
++		0x10, 0x67, 0x0c, 0x35, 0x00, 0x00, 0x00, 0x80,
++		0x2c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00,
++		0x00, 0x00, 0x01,
 +	};
-+	static const u8 want_src_mac[ETH_ALEN] =
-+		{ 0x6c, 0x94, 0x66, 0x5b, 0xc4, 0x8a };
-+	static const u8 want_dst_mac[ETH_ALEN] =
-+		{ 0xdc, 0xd8, 0x7d, 0x4d, 0x1c, 0x30 };
++	u8 local[ZX_PP_ACL_LOCAL_SIZE];
++	u8 hw[ZX_PP_ACL_LOCAL_SIZE];
 +	void __iomem *slot;
++	u32 w;
 +	int i;
 +
-+	if (in_port != 0 || out_port != 1 || ip_proto != IPPROTO_UDP ||
-+	    src_ip != 0xc0a80685 || dst_ip != 0xc0a806de ||
-+	    sport != 40000 || dport != 54321 ||
-+	    !ether_addr_equal(src_mac, want_src_mac) ||
-+	    !ether_addr_equal(dst_mac, want_dst_mac))
++	/* Other in/out port encodings still need hardware validation. */
++	if (in_port != 0 || out_port != 1)
++		return -EOPNOTSUPP;
++	if (ip_proto != IPPROTO_TCP && ip_proto != IPPROTO_UDP)
 +		return -EOPNOTSUPP;
 +	slot = zx_pp_acl_slot(o, idx);
 +	if (!slot)
 +		return -ENXIO;
++
++	memcpy(local, local_template, sizeof(local));
++	zx_pp_acl_set_bits8(local, 0x6e, ip_proto, 8);
++	zx_pp_acl_set_bits8(local, 0x7e, src_ip >> 16, 16);
++	zx_pp_acl_set_bits8(local, 0x8e, src_ip & 0xffff, 16);
++	zx_pp_acl_set_bits8(local, 0x9e, dst_ip >> 16, 16);
++	zx_pp_acl_set_bits8(local, 0xae, dst_ip & 0xffff, 16);
++	zx_pp_acl_set_bits8(local, 0xbe, sport, 16);
++	zx_pp_acl_set_bits8(local, 0xce, dport, 16);
++
++	/* cla_set_ipv4_hash_table(): dest[i] = (L[41-i]>>2) | (L[42-i]<<6). */
++	for (i = 0; i < 42; i++)
++		hw[i] = ((local[41 - i] >> 2) |
++			 ((local[42 - i] & 3) << 6)) & 0xff;
++	hw[42] = (local[0] << 6) & 0xff;
++
 +	memset_io(slot, 0, ZX_PP_ACL_SLOT_SIZE);
-+	for (i = 0; i < 10; i++)
-+		writel(entry[i], slot + 4 * i);
-+	writew(0x2110, slot + 40);
++	for (i = 0; i < 10; i++) {
++		w = (u32)hw[4 * i] | ((u32)hw[4 * i + 1] << 8) |
++		    ((u32)hw[4 * i + 2] << 16) |
++		    ((u32)hw[4 * i + 3] << 24);
++		writel(w, slot + 4 * i);
++	}
++	writew((u16)hw[40] | ((u16)hw[41] << 8), slot + 40);
++	writeb(hw[42], slot + 42);
 +	mb();
 +	return 0;
 +}
@@ -2736,8 +2780,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	if (!ret)
 +		ret = zx_pp_acl_extern_write(o, f->hash, src_ip, dst_ip,
 +					     ip_proto, sport, dport,
-+					     priv->in_port, out_port,
-+					     src_mac, dst_mac);
++					     priv->in_port, out_port);
 +	if (ret) {
 +		clear_bit(hash, o->hash_bitmap);
 +		goto err;
