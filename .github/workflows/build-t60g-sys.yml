@@ -118,6 +118,31 @@ jobs:
           set -o pipefail
           make -j"$(nproc)" 2>&1 | tee build.log
 
+      - name: Show failed build logs
+        if: failure()
+        run: |
+          echo '===== build.log tail ====='
+          tail -80 build.log || true
+          echo '===== failing package/kernel logs ====='
+          for f in $(find logs build_dir -type f \( -name 'log' -o -name '*.log' \) 2>/dev/null | head -200); do
+            if grep -qiE 'error:|failed|malformed|hunk|patch.*fail' "$f"; then
+              echo "===== $f ====="
+              grep -iE -C2 'error:|failed|malformed|hunk|patch.*fail' "$f" | tail -60 || true
+            fi
+          done
+
+      - name: Upload debug logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: t60g-debug-logs-${{ github.run_id }}
+          path: |
+            build.log
+            logs/
+            build_dir/target-*/linux-*/linux-*/log
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Collect firmware
         if: success()
         run: |

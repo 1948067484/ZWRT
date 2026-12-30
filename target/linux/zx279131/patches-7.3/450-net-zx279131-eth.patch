@@ -10,7 +10,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 ---
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279131-eth.c
-@@ -0,0 +1,3342 @@
+@@ -0,0 +1,3484 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE ZX279131 PP/SW + 4x internal GE PHY Ethernet driver.
@@ -28,11 +28,13 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +#include <linux/device.h>
 +#include <linux/dma-mapping.h>
 +#include <linux/etherdevice.h>
++#include <linux/fs.h>
 +#include <linux/if_ether.h>
 +#include <linux/if_bridge.h>
 +#include <linux/interrupt.h>
 +#include <linux/io.h>
 +#include <linux/kernel.h>
++#include <linux/kstrtox.h>
 +#include <linux/module.h>
 +#include <linux/mutex.h>
 +#include <linux/seq_file.h>
@@ -47,6 +49,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +#include <linux/rcupdate.h>
 +#include <linux/rtnetlink.h>
 +#include <linux/skbuff.h>
++#include <linux/slab.h>
 +#include <linux/spinlock.h>
 +#include <linux/string.h>
 +#include <linux/swab.h>
