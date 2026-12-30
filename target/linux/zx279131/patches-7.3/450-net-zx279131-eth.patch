@@ -2015,6 +2015,8 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	u64 deleted;
 +	u64 failed;
 +	struct dentry *debugfs_dir;
++	char raw_buf[2048];
++	size_t raw_len;
 +};
 +
 +static int zx_pp_cla_write(struct zx_eth *g, u32 opc, u32 idx,
@@ -2866,6 +2868,140 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	.release = single_release,
 +};
 +
++/*
++ * Raw PP CLA debugfs interface:
++ *   echo "r <opc_hex> <idx_hex> <n>" | tee raw  -> cat raw
++ *   echo "w <opc_hex> <idx_hex> <n> <d0> ... <d(n-1)>" | tee raw
++ *   echo "reg <off_hex>" | tee raw ; echo "regw <off_hex> <val_hex>" | tee raw
++ * All values are hexadecimal.
++ */
++static ssize_t zx_pp_offload_raw_write(struct file *file,
++				       const char __user *ubuf, size_t len,
++				       loff_t *ppos)
++{
++	struct zx_pp_offload *o = file->private_data;
++	char *kbuf, *p, *t;
++	char *tok[32];
++	int nt = 0, ret = 0;
++	u32 opc = 0, idx = 0, n = 0, data[18];
++	int i;
++
++	if (len > 1024 || len == 0)
++		return -EINVAL;
++	kbuf = kmalloc(len + 1, GFP_KERNEL);
++	if (!kbuf)
++		return -ENOMEM;
++	if (copy_from_user(kbuf, ubuf, len)) {
++		kfree(kbuf);
++		return -EFAULT;
++	}
++	kbuf[len] = '\0';
++	p = kbuf;
++	while ((t = strsep(&p, " \t\r\n")) && nt < 32) {
++		if (*t)
++			tok[nt++] = t;
++	}
++	if (nt < 1) {
++		ret = -EINVAL;
++		goto out;
++	}
++	if (!strcmp(tok[0], "w") && nt >= 5) {
++		if (kstrtou32(tok[1], 16, &opc) ||
++		    kstrtou32(tok[2], 16, &idx) ||
++		    kstrtou32(tok[3], 16, &n) || n == 0 || n > 18 ||
++		    nt < 4 + (int)n) {
++			ret = -EINVAL;
++			goto out;
++		}
++		for (i = 0; i < (int)n; i++) {
++			if (kstrtou32(tok[4 + i], 16, &data[i])) {
++				ret = -EINVAL;
++				goto out;
++			}
++		}
++		mutex_lock(&o->lock);
++		ret = zx_pp_cla_write_words(o->g, opc, idx, data, n);
++		mutex_unlock(&o->lock);
++		o->raw_len = scnprintf(o->raw_buf, sizeof(o->raw_buf),
++				       "w opc=%x idx=%x n=%u -> %d\n",
++				       opc, idx, n, ret);
++		ret = len;
++	} else if (!strcmp(tok[0], "r") && nt >= 4) {
++		if (kstrtou32(tok[1], 16, &opc) ||
++		    kstrtou32(tok[2], 16, &idx) ||
++		    kstrtou32(tok[3], 16, &n) || n == 0 || n > 18) {
++			ret = -EINVAL;
++			goto out;
++		}
++		memset(data, 0, sizeof(data));
++		mutex_lock(&o->lock);
++		ret = zx_pp_cla_read_words(o->g, opc | 0x40, idx, data, n);
++		mutex_unlock(&o->lock);
++		o->raw_len = scnprintf(o->raw_buf, sizeof(o->raw_buf),
++				       "r opc=%x idx=%x n=%u -> %d:",
++				       opc, idx, n, ret);
++		if (!ret)
++			for (i = 0; i < (int)n; i++)
++				o->raw_len += scnprintf(o->raw_buf + o->raw_len,
++					sizeof(o->raw_buf) - o->raw_len, " %08x", data[i]);
++		o->raw_len += scnprintf(o->raw_buf + o->raw_len,
++				sizeof(o->raw_buf) - o->raw_len, "\n");
++		ret = len;
++	} else if (!strcmp(tok[0], "reg") && nt >= 2) {
++		if (kstrtou32(tok[1], 16, &opc)) {
++			ret = -EINVAL;
++			goto out;
++		}
++		o->raw_len = scnprintf(o->raw_buf, sizeof(o->raw_buf),
++				       "reg %x = %08x\n", opc,
++				       readl(o->g->pp + opc));
++		ret = len;
++	} else if (!strcmp(tok[0], "regw") && nt >= 3) {
++		if (kstrtou32(tok[1], 16, &opc) || kstrtou32(tok[2], 16, &idx)) {
++			ret = -EINVAL;
++			goto out;
++		}
++		mutex_lock(&o->lock);
++		writel(idx, o->g->pp + opc);
++		mutex_unlock(&o->lock);
++		o->raw_len = scnprintf(o->raw_buf, sizeof(o->raw_buf),
++				       "regw %x <- %08x (read %08x)\n", opc, idx,
++				       readl(o->g->pp + opc));
++		ret = len;
++	} else {
++		o->raw_len = scnprintf(o->raw_buf, sizeof(o->raw_buf),
++				       "usage: w|r|reg|regw ...\n");
++		ret = len;
++	}
++out:
++	kfree(kbuf);
++	if (ret < 0) {
++		o->raw_len = scnprintf(o->raw_buf, sizeof(o->raw_buf),
++				       "error %d\n", ret);
++	}
++	return ret;
++}
++
++static ssize_t zx_pp_offload_raw_read(struct file *file, char __user *buf,
++				      size_t count, loff_t *ppos)
++{
++	struct zx_pp_offload *o = file->private_data;
++	ssize_t ret2;
++
++	mutex_lock(&o->lock);
++	ret2 = simple_read_from_buffer(buf, count, ppos, o->raw_buf,
++				       o->raw_len);
++	mutex_unlock(&o->lock);
++	return ret2;
++}
++
++static const struct file_operations zx_pp_offload_raw_fops = {
++	.owner = THIS_MODULE,
++	.open = simple_open,
++	.read = zx_pp_offload_raw_read,
++	.write = zx_pp_offload_raw_write,
++};
++
 +static int zx_pp_offload_init(struct zx_eth *g)
 +{
 +	struct zx_pp_offload *o;
@@ -2890,9 +3026,12 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	o->debugfs_dir = debugfs_create_dir("zx279131_pp_offload", NULL);
 +	if (IS_ERR(o->debugfs_dir))
 +		o->debugfs_dir = NULL;
-+	if (o->debugfs_dir)
++	if (o->debugfs_dir) {
 +		debugfs_create_file("status", 0444, o->debugfs_dir, o,
 +				    &zx_pp_offload_debugfs_fops);
++		debugfs_create_file("raw", 0600, o->debugfs_dir, o,
++				    &zx_pp_offload_raw_fops);
++	}
 +	g->offload = o;
 +	dev_info(g->dev, "PP offload context ready (4048=%08x 4050=%08x 4088=%08x 408c=%08x 4174=%08x)\n",
 +		 o->saved4048, o->saved4050, o->saved4088, o->saved408c,
