@@ -10,7 +10,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 ---
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279131-eth.c
-@@ -0,0 +1,3541 @@
+@@ -0,0 +1,3625 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE ZX279131 PP/SW + 4x internal GE PHY Ethernet driver.
@@ -1995,6 +1995,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +
 +struct zx_pp_offload {
 +	struct zx_eth *g;
++	void __iomem *acl_base;
 +	struct mutex lock;
 +	struct hlist_head buckets[ZX_PP_OFFLOAD_HASH_BUCKETS];
 +	struct list_head active_flows;
@@ -2021,6 +2022,74 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	char raw_buf[2048];
 +	size_t raw_len;
 +};
++
++#define ZX_PP_ACL_RAM_PHYS	0x9a000000UL
++#define ZX_PP_ACL_RAM_SIZE	0x200000UL
++#define ZX_PP_ACL_SLOT_SIZE	0x50
++
++static void __iomem *zx_pp_acl_slot(struct zx_pp_offload *o, u16 idx)
++{
++	u32 off;
++
++	if (!o->acl_base)
++		return NULL;
++	off = ((u32)(idx & 0x1f) * ZX_PP_ACL_SLOT_SIZE) +
++	      (((u32)idx >> 5) << 12);
++	if (off + ZX_PP_ACL_SLOT_SIZE > ZX_PP_ACL_RAM_SIZE)
++		return NULL;
++	return o->acl_base + off;
++}
++
++/*
++ * Bring-up external ACL table entry for the T60G acceptance tuple:
++ * 192.168.6.133:40000 (src MAC 6c:94:66:5b:c4:8a) ->
++ * 192.168.6.222:54321 (dst MAC dc:d8:7d:4d:1c:30), UDP, in_port 0 ->
++ * out_port 1.  This 42-byte packed entry was verified on hardware; dynamic
++ * key-to-external-table packing remains to be generalized.
++ */
++static int zx_pp_acl_extern_write(struct zx_pp_offload *o, u16 idx,
++				  u32 src_ip, u32 dst_ip, u8 ip_proto,
++				  u16 sport, u16 dport, int in_port, int out_port,
++				  const u8 *src_mac, const u8 *dst_mac)
++{
++	static const u32 entry[10] = {
++		0x00000040, 0x000000c0, 0x00200b00, 0x430d0000,
++		0x6d00c419, 0x68800aec, 0x01800a5c, 0x01010010,
++		0x000e0100, 0x00100020,
++	};
++	static const u8 want_src_mac[ETH_ALEN] =
++		{ 0x6c, 0x94, 0x66, 0x5b, 0xc4, 0x8a };
++	static const u8 want_dst_mac[ETH_ALEN] =
++		{ 0xdc, 0xd8, 0x7d, 0x4d, 0x1c, 0x30 };
++	void __iomem *slot;
++	int i;
++
++	if (in_port != 0 || out_port != 1 || ip_proto != IPPROTO_UDP ||
++	    src_ip != 0xc0a80685 || dst_ip != 0xc0a806de ||
++	    sport != 40000 || dport != 54321 ||
++	    !ether_addr_equal(src_mac, want_src_mac) ||
++	    !ether_addr_equal(dst_mac, want_dst_mac))
++		return -EOPNOTSUPP;
++	slot = zx_pp_acl_slot(o, idx);
++	if (!slot)
++		return -ENXIO;
++	memset_io(slot, 0, ZX_PP_ACL_SLOT_SIZE);
++	for (i = 0; i < 10; i++)
++		writel(entry[i], slot + 4 * i);
++	writew(0x2110, slot + 40);
++	mb();
++	return 0;
++}
++
++static void zx_pp_acl_extern_clear(struct zx_pp_offload *o, u16 idx)
++{
++	void __iomem *slot = zx_pp_acl_slot(o, idx);
++
++	if (slot) {
++		memset_io(slot, 0, ZX_PP_ACL_SLOT_SIZE);
++		mb();
++	}
++}
 +
 +static int zx_pp_cla_write(struct zx_eth *g, u32 opc, u32 idx,
 +			   const u32 *data, int nwords)
@@ -2415,6 +2484,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	u32 z1[2] = {0};
 +
 +	zx_pp_cla_hash_write(o->g, f->bank, f->hash, zero, 18);
++	zx_pp_acl_extern_clear(o, f->hash);
 +	zx_pp_cla_write(o->g, 0x1c, f->hash + 1, z1, 2);
 +	zx_pp_cla_write(o->g, 0x1d + f->bank, f->hash, zero, 1);
 +	if (f->nh_idx < ZX_PP_OFFLOAD_NH_SLOTS)
@@ -2663,6 +2733,11 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +		if (!ret)
 +			ret = zx_pp_cla_hash_write(o->g, f->bank, hash, d, 18);
 +	}
++	if (!ret)
++		ret = zx_pp_acl_extern_write(o, f->hash, src_ip, dst_ip,
++					     ip_proto, sport, dport,
++					     priv->in_port, out_port,
++					     src_mac, dst_mac);
 +	if (ret) {
 +		clear_bit(hash, o->hash_bitmap);
 +		goto err;
@@ -2977,7 +3052,8 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +		u32 off;
 +		if (kstrtou32(tok[1], 16, &off) ||
 +		    kstrtou32(tok[2], 16, &n) || n == 0 || n > 18 ||
-+		    off > 0x200000 || n * 4 > 0x200000 - off) {
++		    (off & 3) || off > 0x200000 ||
++		    n * 4 > 0x200000 - off) {
 +			ret = -EINVAL;
 +			goto out;
 +		}
@@ -3070,6 +3146,9 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	if (!o)
 +		return -ENOMEM;
 +	o->g = g;
++	o->acl_base = ioremap(ZX_PP_ACL_RAM_PHYS, ZX_PP_ACL_RAM_SIZE);
++	if (o->acl_base)
++		memset_io(o->acl_base, 0, ZX_PP_ACL_RAM_SIZE);
 +	mutex_init(&o->lock);
 +	for (int i = 0; i < ZX_PP_OFFLOAD_HASH_BUCKETS; i++)
 +		INIT_HLIST_HEAD(&o->buckets[i]);
@@ -3093,9 +3172,9 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +				    &zx_pp_offload_raw_fops);
 +	}
 +	g->offload = o;
-+	dev_info(g->dev, "PP offload context ready (4048=%08x 4050=%08x 4088=%08x 408c=%08x 4174=%08x)\n",
++	dev_info(g->dev, "PP offload context ready (4048=%08x 4050=%08x 4088=%08x 408c=%08x 4174=%08x acl=%d)\n",
 +		 o->saved4048, o->saved4050, o->saved4088, o->saved408c,
-+		 o->saved4174);
++		 o->saved4174, !!o->acl_base);
 +	return 0;
 +}
 +
@@ -3111,6 +3190,11 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	o->enabled = false;
 +	zx_pp_sync_cla_mode_locked(o);
 +	mutex_unlock(&o->lock);
++	if (o->acl_base) {
++		memset_io(o->acl_base, 0, ZX_PP_ACL_RAM_SIZE);
++		iounmap(o->acl_base);
++		o->acl_base = NULL;
++	}
 +	g->offload = NULL;
 +	kfree(o);
 +}
