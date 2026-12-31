@@ -1,0 +1,61 @@
+{
+	"admin/services/prism-sb": {
+		"title": "Prism SB",
+		"order": 59,
+		"action": {
+			"type": "firstchild"
+		},
+		"depends": {
+			"acl": [ "luci-app-prism-sb" ],
+			"uci": { "prism_sb": true }
+		}
+	},
+	"admin/services/prism-sb/service": {
+		"title": "基本设置",
+		"order": 10,
+		"action": {
+			"type": "view",
+			"path": "prism_sb/service"
+		}
+	},
+	"admin/services/prism-sb/profile": {
+		"title": "配置文件",
+		"order": 20,
+		"action": {
+			"type": "view",
+			"path": "prism_sb/profile"
+		}
+	},
+	"admin/services/prism-sb/routing": {
+		"title": "路由与规则集",
+		"order": 30,
+		"action": {
+			"type": "view",
+			"path": "prism_sb/routing"
+		}
+	},
+	"admin/services/prism-sb/acl": {
+		"title": "访问控制",
+		"order": 40,
+		"action": {
+			"type": "view",
+			"path": "prism_sb/acl"
+		}
+	},
+	"admin/services/prism-sb/sec": {
+		"title": "SEC 硬件加密",
+		"order": 45,
+		"action": {
+			"type": "view",
+			"path": "prism_sb/sec"
+		}
+	},
+	"admin/services/prism-sb/diag": {
+		"title": "运行诊断",
+		"order": 50,
+		"action": {
+			"type": "view",
+			"path": "prism_sb/diag"
+		}
+	}
+}

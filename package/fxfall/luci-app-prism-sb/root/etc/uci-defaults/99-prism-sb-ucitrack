@@ -1,0 +1,39 @@
+#!/bin/sh
+while uci -q delete ucitrack.@prism_sb[0]; do :; done
+uci -q batch <<'EOT'
+add ucitrack prism_sb
+set ucitrack.@prism_sb[-1].init=prism-sb
+commit ucitrack
+EOT
+
+if [ "$(uci -q get firewall.prism_sb 2>/dev/null || true)" != "include" ] || \
+   [ "$(uci -q get firewall.prism_sb.type 2>/dev/null || true)" != "script" ] || \
+   [ "$(uci -q get firewall.prism_sb.path 2>/dev/null || true)" != "/usr/libexec/prism-sb/fw4-include.sh" ] || \
+   [ "$(uci -q get firewall.prism_sb.fw4_compatible 2>/dev/null || true)" != "1" ]; then
+	uci -q batch <<'EOT'
+delete firewall.prism_sb
+set firewall.prism_sb=include
+set firewall.prism_sb.type='script'
+set firewall.prism_sb.path='/usr/libexec/prism-sb/fw4-include.sh'
+set firewall.prism_sb.fw4_compatible='1'
+commit firewall
+EOT
+fi
+
+prism_sb_dirty=0
+case "$(uci -q get prism_sb.config.core_mode 2>/dev/null || true)" in
+	bundled|github|custom) ;;
+	*) uci -q set prism_sb.config.core_mode='bundled'; prism_sb_dirty=1 ;;
+esac
+if [ -z "$(uci -q get prism_sb.config.acl_mode 2>/dev/null || true)" ]; then
+	uci -q set prism_sb.config.acl_mode='disabled'
+	prism_sb_dirty=1
+fi
+if [ -z "$(uci -q get prism_sb.config.dport_mode 2>/dev/null || true)" ]; then
+	uci -q set prism_sb.config.dport_mode='all'
+	prism_sb_dirty=1
+fi
+[ "$prism_sb_dirty" -eq 1 ] && uci -q commit prism_sb
+
+rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/*
+exit 0

@@ -1,0 +1,25 @@
+#!/bin/sh
+# Re-arm Prism-SB routes, fw4 rules, and NPU direct-TUN if procd respawns
+# sing-box and recreates the TUN netdev without running start_service.
+
+[ "$ACTION" = "add" ] || exit 0
+[ -x /usr/libexec/prism-sb/prism-sb-ctl ] || exit 0
+[ "$(uci -q get prism_sb.config.enabled 2>/dev/null || echo 0)" = "1" ] || exit 0
+
+_prism_sb_tun="$(uci -q get prism_sb.config.tun_device 2>/dev/null || echo prismsb0)"
+[ -n "$_prism_sb_tun" ] || _prism_sb_tun="prismsb0"
+[ "${INTERFACE:-${DEVICENAME:-}}" = "$_prism_sb_tun" ] || exit 0
+
+(
+	exec 5>&- 6>&- 7>&- 8>&- 9>&- </dev/null >/dev/null 2>&1
+	if ( exec 1000>&- ); then
+		exec 1000>&-
+		exec /usr/libexec/prism-sb/prism-sb-ctl post-up
+	elif [ -x /bin/busybox ]; then
+		exec /bin/busybox ash -c 'exec 1000>&-; exec "$@"' -- /usr/libexec/prism-sb/prism-sb-ctl post-up
+	elif [ -x /bin/bash ]; then
+		exec /bin/bash -c 'exec 1000>&-; exec "$@"' -- /usr/libexec/prism-sb/prism-sb-ctl post-up
+	else
+		exec /usr/libexec/prism-sb/prism-sb-ctl post-up
+	fi
+) &
