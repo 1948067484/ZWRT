@@ -1,0 +1,266 @@
+name: Build ImmortalWrt (ZTE ZX279133)
+
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: "Target Profile（SG350H 选 star_sg350h）"
+        required: true
+        default: star_sg350h
+        type: choice
+        options:
+          - star_sg350h
+          - zte_f7005mv3
+          - zte_g7615
+          - zte_zxslc-sr1010
+          - zte_zxslc-sr1010-max
+      extra_config:
+        description: "追加到 .config 的配置行（可留空）"
+        required: false
+        default: ""
+        type: string
+      publish_release:
+        description: "构建完成后自动发布 GitHub Release"
+        required: false
+        default: true
+        type: boolean
+      release_tag:
+        description: "Release 标签（留空则自动使用 <device>-<运行编号>-<尝试次>）"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: immortalwrt-sg350h-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      DEVICE: ${{ github.event.inputs.device }}
+      EXTRA: ${{ github.event.inputs.extra_config }}
+      RELEASE_TAG: ${{ (github.event.inputs.release_tag != '' && github.event.inputs.release_tag) || format('{0}-{1}-{2}', github.event.inputs.device, github.run_number, github.run_attempt) }}
+      CCACHE_MAXSIZE: 2G
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: 释放磁盘空间
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: false
+
+      - name: 环境检查
+        run: |
+          df -h /
+          nproc
+          free -h
+
+      - name: 安装编译依赖
+        shell: bash
+        run: |
+          sudo apt-get update
+          PKGS=(
+            build-essential bison flex gettext texinfo libncurses-dev
+            unzip rsync bc scons python3 python3-pip python3-setuptools
+            python3-ply python3-pyelftools python3-docutils python3-dev
+            git subversion libssl-dev libelf-dev libltdl-dev libtool
+            autoconf automake pkg-config gawk gperf wget cpio patch
+            device-tree-compiler ccache ecj fastjar libglib2.0-dev
+            libgmp3-dev libmpc-dev libmpfr-dev zlib1g-dev libyaml-dev
+            swig xmlto help2man intltool squashfs-tools zstd lz4 xz-utils
+            file vim-common upx-ucl lrzsz genisoimage qemu-utils re2c
+            haveged antlr3 asciidoc ack dwarves clang lld llvm ninja-build cmake
+          )
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${PKGS[@]}" || {
+            echo "批量安装失败，逐个重试"
+            for p in "${PKGS[@]}"; do
+              sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$p" || echo "missing: $p"
+            done
+          }
+
+      - name: 缓存下载目录
+        uses: actions/cache@v4
+        with:
+          path: dl
+          key: dl-${{ hashFiles('feeds.conf.default') }}
+          restore-keys: |
+            dl-
+
+      - name: 缓存 ccache
+        uses: actions/cache@v4
+        with:
+          # OpenWrt rules.mk 默认 CCACHE_DIR=$(TOPDIR)/.ccache
+          path: .ccache
+          key: ccache-${{ github.event.inputs.device }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-${{ github.event.inputs.device }}-
+
+      - name: 更新并安装 feeds
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: 生成 .config
+        run: |
+          {
+            echo "CONFIG_TARGET_zte=y"
+            echo "CONFIG_TARGET_zte_zx279133=y"
+            echo "CONFIG_TARGET_zte_zx279133_DEVICE_${DEVICE}=y"
+            echo "CONFIG_TARGET_ROOTFS_SQUASHFS=y"
+            echo "CONFIG_TARGET_ROOTFS_INITRAMFS=y"
+            echo "CONFIG_DEVEL=y"
+            echo "CONFIG_CCACHE=y"
+
+            # NPU 超频：ZX279133 NPU / CCI / NPPT 频率调节（与 G7615AV5 一致）
+            echo "CONFIG_PACKAGE_kmod-nnp=y"
+            echo "CONFIG_PACKAGE_luci-app-zte-oc=y"
+            echo "CONFIG_PACKAGE_luci-i18n-zte-oc-zh-cn=y"
+
+            # Prism RS（SR，concord 内核，预编译 APK 集成）；SB(sing-box 版) 已停用
+            echo "CONFIG_PACKAGE_luci-app-prism-rs=y"
+            echo "# CONFIG_PACKAGE_luci-app-prism-sb is not set"
+            echo "# CONFIG_PACKAGE_sing-box-zte-core is not set"
+            # Prism RS hybrid TPROXY 需要 nft_socket / nft_tproxy
+            echo "CONFIG_PACKAGE_kmod-nft-tproxy=y"
+            echo "CONFIG_PACKAGE_kmod-nft-socket=y"
+            echo "# CONFIG_PACKAGE_luci-app-prism is not set"
+          } > .config
+          if [ -n "${EXTRA}" ]; then
+            if printf '%s\n' "${EXTRA}" | grep -qE '^CONFIG_PACKAGE_(luci-app-prism-sb|sing-box-zte-core|luci-app-prism)=y'; then
+              echo "错误：extra_config 包含已停用或与 Prism RS 冲突的插件配置"
+              exit 1
+            fi
+            printf '%s\n' "${EXTRA}" >> .config
+          fi
+          make defconfig
+          grep -E "CONFIG_TARGET_(BOARD|SUBTARGET|PROFILE)|_DEVICE_${DEVICE}=y" .config || true
+
+          grep -q "CONFIG_TARGET_zte_zx279133_DEVICE_${DEVICE}=y" .config \
+            || { echo "设备 profile 未生效，检查 target/board 配置"; exit 1; }
+
+          for pkg in luci-app-prism-rs kmod-nft-tproxy kmod-nft-socket kmod-nnp luci-app-zte-oc luci-i18n-zte-oc-zh-cn; do
+            grep -q "CONFIG_PACKAGE_${pkg}=y" .config \
+              || { echo "缺少关键包: ${pkg}"; exit 1; }
+          done
+
+          # Prism RS 与 mihomo 版 Prism / 旧 SB 不能同时启用
+          if grep -q "CONFIG_PACKAGE_luci-app-prism=y" .config; then
+            echo "错误：luci-app-prism 与 luci-app-prism-rs 不能同时启用"
+            exit 1
+          fi
+          for pkg in luci-app-prism-sb sing-box-zte-core; do
+            if grep -q "CONFIG_PACKAGE_${pkg}=y" .config; then
+              echo "错误：${pkg} 已停用，不应再编进固件"
+              exit 1
+            fi
+          done
+
+          echo "=== 关键包配置 ==="
+          grep -E "CONFIG_PACKAGE_(luci-app-prism-rs|luci-app-prism-sb|sing-box-zte-core|kmod-nft-tproxy|kmod-nft-socket|kmod-nnp|luci-app-zte-oc|luci-i18n-zte-oc-zh-cn)" .config || true
+
+      - name: 预下载源码包
+        run: make download -j"$(nproc)" || make download -j1
+
+      - name: 编译固件
+        run: |
+          set -o pipefail
+          make -j"$(nproc)" 2>&1 | tee build.log
+
+      - name: 上传构建日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ github.event.inputs.device }}
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: 校验 SG350H 产物中的 Prism RS 与 NPU 超频插件
+        if: success()
+        run: |
+          MANIFEST=$(find bin/targets/zte/zx279133 -maxdepth 1 -name '*.manifest' | head -n 1)
+          if [ -n "${MANIFEST}" ]; then
+            echo "=== manifest 关键包 ==="
+            grep -E '^(luci-app-prism-rs|luci-app-prism-sb|sing-box-zte-core|kmod-nft-tproxy|kmod-nft-socket|kmod-nnp|luci-app-zte-oc|luci-i18n-zte-oc-zh-cn) ' "${MANIFEST}" || true
+            grep -q '^luci-app-prism-rs ' "${MANIFEST}" \
+              || { echo "manifest 中没有 luci-app-prism-rs"; exit 1; }
+            grep -q '^luci-app-zte-oc ' "${MANIFEST}" \
+              || { echo "manifest 中没有 luci-app-zte-oc"; exit 1; }
+            grep -q '^kmod-nnp ' "${MANIFEST}" \
+              || { echo "manifest 中没有 kmod-nnp"; exit 1; }
+            grep -q '^luci-i18n-zte-oc-zh-cn ' "${MANIFEST}" \
+              || { echo "manifest 中没有 luci-i18n-zte-oc-zh-cn"; exit 1; }
+            if grep -qE '^(luci-app-prism-sb|sing-box-zte-core) ' "${MANIFEST}"; then
+              echo "错误：manifest 中仍含已停用的 Prism SB 组件"
+              exit 1
+            fi
+          else
+            echo "未生成 manifest，跳过包清单检查"
+          fi
+
+      - name: 收集固件
+        if: success()
+        run: |
+          mkdir -p out
+          find bin/targets/zte/zx279133 -maxdepth 1 -type f \
+            \( -name "*.bin" -o -name "*.itb" -o -name "*.tar" -o -name "sha256sums" -o -name "*.manifest" \) \
+            -exec cp -v {} out/ \;
+          ls -lh out
+
+      - name: 上传固件
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: immortalwrt-zte-${{ github.event.inputs.device }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 生成校验和与整合包
+        if: success()
+        run: |
+          cd out
+          TAG_SAFE=$(printf '%s' "${RELEASE_TAG}" | tr '/ ' '--')
+          TARBALL="immortalwrt-zte-${DEVICE}-${TAG_SAFE}.tar.gz"
+          rm -f "$TARBALL" SHA256SUMS sha256sums
+          tar --exclude="SHA256SUMS" --exclude="sha256sums" -czf "$RUNNER_TEMP/$TARBALL" .
+          mv "$RUNNER_TEMP/$TARBALL" "$TARBALL"
+          find . -maxdepth 1 -type f ! -name 'SHA256SUMS' ! -name 'sha256sums' -print0 | sort -z | xargs -0 sha256sum > sha256sums
+          echo "=== 发布文件 ==="
+          ls -lh
+
+      - name: 发布 GitHub Release
+        if: success() && (github.event_name == 'push' || github.event.inputs.publish_release == 'true')
+        uses: softprops/action-gh-release@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          tag_name: ${{ env.RELEASE_TAG }}
+          target_commitish: ${{ github.sha }}
+          name: ImmortalWrt ${{ env.DEVICE }} ${{ env.RELEASE_TAG }}
+          body: |
+            ZTE / STAR ${{ env.DEVICE }} ImmortalWrt 自动构建
+
+            - Commit: `${{ github.sha }}`
+            - Actions Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+            - 分支: `${{ github.ref_name }}`
+            - 包含: squashfs 固件、initramfs、manifest、sha256sums 与整合包
+
+            请在刷机前核对机型与分区，并保留原厂备份。
+          files: out/*
+          generate_release_notes: false
+          draft: false
+          prerelease: false
