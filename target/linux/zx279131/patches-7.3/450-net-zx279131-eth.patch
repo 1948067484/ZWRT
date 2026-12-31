@@ -10,7 +10,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 ---
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279131-eth.c
-@@ -0,0 +1,3718 @@
+@@ -0,0 +1,3886 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE ZX279131 PP/SW + 4x internal GE PHY Ethernet driver.
@@ -1768,6 +1768,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	u32 lo = ((u32)mac[2] << 24) | ((u32)mac[3] << 16) |
 +		 ((u32)mac[4] << 8) | mac[5];
 +	u32 off = (u32)idx * 8;
++	u32 sw_off = 0x140 + idx * 8;
 +
 +	if (idx <= 7) {
 +		writel(lo, g->pp + off + 4);
@@ -1778,6 +1779,8 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +		writel((readl(g->pp + off + 0x464) & 0xffff0000) | hi,
 +		       g->pp + off + 0x464);
 +	}
++	zx_sw_wr(g, sw_off, lo);
++	zx_sw_wr(g, sw_off + 4, (zx_sw_rd(g, sw_off + 4) & 0xffff0000) | hi);
 +}
 +
 +static int zx_pp_write_cla_extra_index(struct zx_eth *g)
@@ -2041,6 +2044,14 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	u16 nh_idx;
 +	u32 ifindex;
 +	u64 bytes;
++	bool snat_ip_en;
++	bool snat_port_en;
++	bool dnat_ip_en;
++	bool dnat_port_en;
++	u32 snat_ip;
++	u32 dnat_ip;
++	u16 snat_port;
++	u16 dnat_port;
 +};
 +
 +struct zx_pp_egress_ctx {
@@ -2051,6 +2062,21 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	u32 snat_ip;
 +	u16 pppoe_session;
 +	u32 ref;
++	u32 snat_ref;
++};
++
++struct zx_pp_nat_cfg {
++	bool snat_ip_en;
++	bool snat_port_en;
++	bool dnat_ip_en;
++	bool dnat_port_en;
++	bool dmac_en;
++	u8 dmac_mask;
++	u8 dmac[ETH_ALEN];
++	u32 snat_ip;
++	u32 dnat_ip;
++	u16 snat_port;
++	u16 dnat_port;
 +};
 +
 +struct zx_pp_rx_mac {
@@ -2232,20 +2258,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +
 +static void zx_pp_write_onu_mac_pp(struct zx_eth *g, int idx, const u8 *mac)
 +{
-+	u32 hi = ((u32)mac[0] << 8) | mac[1];
-+	u32 lo = ((u32)mac[2] << 24) | ((u32)mac[3] << 16) |
-+		 ((u32)mac[4] << 8) | mac[5];
-+	u32 off = (u32)idx * 8;
-+
-+	if (idx <= 7) {
-+		writel(lo, g->pp + off + 4);
-+		writel((readl(g->pp + off + 8) & 0xffff0000) | hi,
-+		       g->pp + off + 8);
-+	} else {
-+		writel(lo, g->pp + off + 0x460);
-+		writel((readl(g->pp + off + 0x464) & 0xffff0000) | hi,
-+		       g->pp + off + 0x464);
-+	}
++	zx_pp_write_onu_mac_hw(g, idx, mac);
 +}
 +
 +static void zx_pp_set_bits(u32 *buf, u32 bit, u32 val, u32 nbits)
@@ -2373,7 +2386,14 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +		o->plain_sel_active = false;
 +}
 +
-+static s8 zx_pp_egress_acquire(struct zx_pp_offload *o, const u8 *mac)
++static void zx_pp_egress_write_snat(struct zx_pp_offload *o, int idx, u32 ip)
++{
++	/* PP global ONU SIP table, slots 0..7: reg 0x22 word base 0xa0 */
++	writel(ip, o->g->pp + ((idx + 0xa0) & 0x1ff) * 4);
++}
++
++static s8 zx_pp_egress_acquire(struct zx_pp_offload *o, const u8 *mac,
++			       const struct zx_pp_nat_cfg *nat)
 +{
 +	struct zx_pp_egress_ctx *e;
 +	int i;
@@ -2382,11 +2402,22 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +		e = &o->egress[i];
 +		if (!e->valid)
 +			continue;
-+		if (e->snat_en || e->pppoe_en)
++		if (e->pppoe_en)
 +			continue;
 +		if (!ether_addr_equal(e->mac, mac))
 +			continue;
++		if (nat->snat_ip_en && e->snat_en &&
++		    e->snat_ip != nat->snat_ip)
++			continue;
 +		e->ref++;
++		if (nat->snat_ip_en) {
++			if (!e->snat_en) {
++				e->snat_en = 1;
++				e->snat_ip = nat->snat_ip;
++				zx_pp_egress_write_snat(o, i, nat->snat_ip);
++			}
++			e->snat_ref++;
++		}
 +		return i;
 +	}
 +	for (i = 1; i < ZX_PP_OFFLOAD_EGRESS_SLOTS; i++) {
@@ -2397,10 +2428,32 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +		e->valid = 1;
 +		ether_addr_copy(e->mac, mac);
 +		e->ref = 1;
++		if (nat->snat_ip_en) {
++			e->snat_en = 1;
++			e->snat_ip = nat->snat_ip;
++			e->snat_ref = 1;
++			zx_pp_egress_write_snat(o, i, nat->snat_ip);
++		}
 +		zx_pp_write_onu_mac_pp(o->g, i, mac);
 +		return i;
 +	}
 +	return -1;
++}
++
++static void zx_pp_egress_put_snat(struct zx_pp_offload *o, int idx)
++{
++	struct zx_pp_egress_ctx *e;
++
++	if (idx < 1 || idx >= ZX_PP_OFFLOAD_EGRESS_SLOTS)
++		return;
++	e = &o->egress[idx];
++	if (!e->valid || !e->snat_ref)
++		return;
++	if (--e->snat_ref)
++		return;
++	e->snat_en = 0;
++	e->snat_ip = 0;
++	zx_pp_egress_write_snat(o, idx, 0);
 +}
 +
 +static void zx_pp_egress_release(struct zx_pp_offload *o, int idx)
@@ -2583,6 +2636,8 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	zx_pp_cla_write(o->g, 0x1d + f->bank, f->hash, zero, 1);
 +	if (f->nh_idx < ZX_PP_OFFLOAD_NH_SLOTS)
 +		zx_pp_nh_release(o, f->bank, f->nh_idx);
++	if (f->snat_ip_en)
++		zx_pp_egress_put_snat(o, f->egress_idx);
 +	zx_pp_egress_release(o, f->egress_idx);
 +	zx_pp_rx_mac_release(o, f->rx_mac1);
 +	zx_pp_rx_mac_release(o, f->rx_mac2);
@@ -2596,6 +2651,77 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	kfree(f);
 +	zx_pp_sync_cla_mode_locked(o);
 +	return 0;
++}
++
++static int zx_pp_parse_mangle(const struct flow_action_entry *act,
++			      u8 ip_proto, struct zx_pp_nat_cfg *nat,
++			      struct netlink_ext_ack *extack)
++{
++	u32 htype = act->mangle.htype;
++	u32 off = act->mangle.offset;
++	u32 mask = act->mangle.mask;
++	u32 val = act->mangle.val;
++
++	if (htype == FLOW_ACT_MANGLE_HDR_TYPE_ETH) {
++		/* tc pedit encodes a full-word set as mask=0, val=target */
++		if (off == 0 && mask == 0) {
++			memcpy(nat->dmac, &val, 4);
++			nat->dmac_mask |= 0x0f;
++			if (nat->dmac_mask == 0x3f)
++				nat->dmac_en = true;
++			return 0;
++		}
++		if (off == 4 && mask == 0xffff0000u) {
++			memcpy(&nat->dmac[4], &val, 2);
++			nat->dmac_mask |= 0x30;
++			if (nat->dmac_mask == 0x3f)
++				nat->dmac_en = true;
++			return 0;
++		}
++		NL_SET_ERR_MSG_MOD(extack,
++			"zx279131: pedit ETH only dst MAC supported");
++		return -EOPNOTSUPP;
++	}
++	if (htype == FLOW_ACT_MANGLE_HDR_TYPE_IP4) {
++		if (mask != 0) {
++			NL_SET_ERR_MSG_MOD(extack,
++				"zx279131: pedit IP4 field must be full 32-bit set");
++			return -EOPNOTSUPP;
++		}
++		if (off == 12) {
++			nat->snat_ip_en = true;
++			nat->snat_ip = ntohl(val);
++			return 0;
++		}
++		if (off == 16) {
++			nat->dnat_ip_en = true;
++			nat->dnat_ip = ntohl(val);
++			return 0;
++		}
++		NL_SET_ERR_MSG_MOD(extack,
++			"zx279131: pedit IP4 only src/dst address supported");
++		return -EOPNOTSUPP;
++	}
++	if ((htype == FLOW_ACT_MANGLE_HDR_TYPE_TCP && ip_proto == IPPROTO_TCP) ||
++	    (htype == FLOW_ACT_MANGLE_HDR_TYPE_UDP && ip_proto == IPPROTO_UDP)) {
++		if (off != 0) {
++			NL_SET_ERR_MSG_MOD(extack,
++				"zx279131: pedit L4 offset must be 0");
++			return -EOPNOTSUPP;
++		}
++		if (mask == 0xffff0000u) {
++			nat->snat_port_en = true;
++			nat->snat_port = ntohs((u16)val);
++			return 0;
++		}
++		if (mask == 0x0000ffffu) {
++			nat->dnat_port_en = true;
++			nat->dnat_port = ntohs((u16)(val >> 16));
++			return 0;
++		}
++	}
++	NL_SET_ERR_MSG_MOD(extack, "zx279131: unsupported pedit mangle field");
++	return -EOPNOTSUPP;
 +}
 +
 +static int zx_pp_flow_replace_locked(struct zx_pp_offload *o,
@@ -2618,6 +2744,9 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	u8 in_mac[ETH_ALEN];
 +	u32 dst_ip, src_ip, ip_proto;
 +	u16 sport, dport, hash_idx, nh_idx;
++	struct zx_pp_nat_cfg nat = {0};
++	u8 nh_dst_mac[ETH_ALEN];
++	u32 nh_dst_ip;
 +	int out_port = -1;
 +	int i, ret;
 +	u32 bucket;
@@ -2709,11 +2838,20 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +			break;
 +		case FLOW_ACTION_CSUM:
 +			break;
++		case FLOW_ACTION_MANGLE:
++			ret = zx_pp_parse_mangle(act, ip_proto, &nat, extack);
++			if (ret)
++				return ret;
++			break;
 +		default:
 +			NL_SET_ERR_MSG_MOD(extack,
-+				"zx279131: only redirect/csum actions supported yet");
++				"zx279131: only redirect/csum/pedit actions supported");
 +			return -EOPNOTSUPP;
 +		}
++	}
++	if (nat.dmac_mask && !nat.dmac_en) {
++		NL_SET_ERR_MSG_MOD(extack, "zx279131: incomplete pedit ETH dst MAC");
++		return -EOPNOTSUPP;
 +	}
 +	if (!out_dev) {
 +		NL_SET_ERR_MSG_MOD(extack, "zx279131: redirect action required");
@@ -2767,7 +2905,15 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	sport = ntohs(ports.key->src);
 +	dport = ntohs(ports.key->dst);
 +
-+	f->egress_idx = zx_pp_egress_acquire(o, src_mac);
++	f->snat_ip_en = nat.snat_ip_en;
++	f->snat_port_en = nat.snat_port_en;
++	f->dnat_ip_en = nat.dnat_ip_en;
++	f->dnat_port_en = nat.dnat_port_en;
++	f->snat_ip = nat.snat_ip;
++	f->dnat_ip = nat.dnat_ip;
++	f->snat_port = nat.snat_port;
++	f->dnat_port = nat.dnat_port;
++	f->egress_idx = zx_pp_egress_acquire(o, src_mac, &nat);
 +	if (f->egress_idx < 0) {
 +		ret = -ENOSPC;
 +		goto err;
@@ -2787,7 +2933,9 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +		goto err;
 +	}
 +
-+	ret = zx_pp_nh_acquire(o, 0, 0, dst_mac, &nh_idx);
++	nh_dst_ip = nat.dnat_ip_en ? nat.dnat_ip : 0;
++	ether_addr_copy(nh_dst_mac, nat.dmac_en ? nat.dmac : dst_mac);
++	ret = zx_pp_nh_acquire(o, 0, nh_dst_ip, nh_dst_mac, &nh_idx);
 +	if (ret)
 +		goto err;
 +	f->nh_idx = nh_idx;
@@ -2814,9 +2962,27 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	f->hash = hash_idx;
 +	d[16] = (((hash + 1) & 0x7ff) << 20) | 3 | 0x80000000u;
 +	d[17] = 1;
-+	pr_debug("zx279131 flow in=%d out=%d hash=%u eg=%d nh=%u rule=0x%x d0=%08x d1=%08x d2=%08x d14=%08x d15=%08x d16=%08x\n",
++	/* Hash rule NAT controls, matching tm_acl_get_fastHashRule layout. */
++	if (nat.dnat_ip_en)
++		zx_pp_set_bits(d, 0x2c, 1, 1);   /* d[1] bit12: DNAT IP */
++	if (nat.snat_ip_en)
++		zx_pp_set_bits(d, 0x2d, 1, 1);   /* d[1] bit13: SNAT IP */
++	if (nat.dmac_en)
++		zx_pp_set_bits(d, 0x2a, 1, 1);   /* d[1] bit10: dst MAC rewrite */
++	if (nat.snat_port_en) {
++		zx_pp_set_bits(d, 0x2e, 1, 1);   /* d[1] bit14: SNAT port */
++		zx_pp_set_bits(d, 0x1e2, nat.snat_port, 16); /* d[15] bits2..17 */
++	}
++	if (nat.dnat_port_en) {
++		zx_pp_set_bits(d, 0x203, 1, 1);  /* d[16] bit3: DNAT port */
++		zx_pp_set_bits(d, 0x204, nat.dnat_port, 16); /* d[16] bits4..19 */
++	}
++	pr_debug("zx279131 flow in=%d out=%d hash=%u eg=%d nh=%u rule=0x%x d0=%08x d1=%08x d2=%08x d14=%08x d15=%08x d16=%08x nat=%c%c%c%c sip=%pI4 dip=%pI4 sp=%u dp=%u\n",
 +		priv->in_port, out_port, hash, f->egress_idx, nh_idx, f->rule,
-+		d[0], d[1], d[2], d[14], d[15], d[16]);
++		d[0], d[1], d[2], d[14], d[15], d[16],
++		nat.snat_ip_en ? 'S' : '-', nat.snat_port_en ? 's' : '-',
++		nat.dnat_ip_en ? 'D' : '-', nat.dnat_port_en ? 'd' : '-',
++		&nat.snat_ip, &nat.dnat_ip, nat.snat_port, nat.dnat_port);
 +
 +	{
 +		u32 z[2] = {0};
@@ -2852,6 +3018,8 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	zx_pp_rx_mac_release(o, f->rx_mac2);
 +	if (f->nh_idx < ZX_PP_OFFLOAD_NH_SLOTS)
 +		zx_pp_nh_release(o, f->bank, f->nh_idx);
++	if (f->snat_ip_en)
++		zx_pp_egress_put_snat(o, f->egress_idx);
 +	zx_pp_egress_release(o, f->egress_idx);
 +	o->failed++;
 +	kfree(f);
