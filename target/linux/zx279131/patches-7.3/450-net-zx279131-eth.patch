@@ -10,7 +10,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 ---
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279131-eth.c
-@@ -0,0 +1,3886 @@
+@@ -0,0 +1,3902 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE ZX279131 PP/SW + 4x internal GE PHY Ethernet driver.
@@ -2172,7 +2172,8 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +
 +static int zx_pp_acl_extern_write(struct zx_pp_offload *o, u16 idx,
 +				  u32 src_ip, u32 dst_ip, u8 ip_proto,
-+				  u16 sport, u16 dport, int in_port, int out_port)
++				  u16 sport, u16 dport, int in_port, int out_port,
++				  const struct zx_pp_nat_cfg *nat)
 +{
 +	static const u8 local_template[ZX_PP_ACL_LOCAL_SIZE] = {
 +		0x84, 0x40, 0x00, 0x40, 0x00, 0x80, 0x00, 0x38,
@@ -2208,6 +2209,21 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	zx_pp_acl_set_bits8(local, 0xae, dst_ip & 0xffff, 16);
 +	zx_pp_acl_set_bits8(local, 0xbe, sport, 16);
 +	zx_pp_acl_set_bits8(local, 0xce, dport, 16);
++	/*
++	 * Action/NAT bits from tm_acl_get_fastHashRule()'s 68-byte internal
++	 * rule.  Bits 0..0xdd of the internal and compacted forms coincide;
++	 * the 16-bit port fields live in the compacted tail (internal 0x1e2
++	 * -> compact 0x112, internal 0x203/0x204 -> compact 0x133/0x134).
++	 */
++	zx_pp_acl_set_bits8(local, 0x2a, nat->dmac_en, 1);
++	zx_pp_acl_set_bits8(local, 0x2c, nat->dnat_ip_en, 1);
++	zx_pp_acl_set_bits8(local, 0x2d, nat->snat_ip_en, 1);
++	zx_pp_acl_set_bits8(local, 0x2e, nat->snat_port_en, 1);
++	if (nat->snat_port_en)
++		zx_pp_acl_set_bits8(local, 0x112, nat->snat_port, 16);
++	zx_pp_acl_set_bits8(local, 0x133, nat->dnat_port_en, 1);
++	if (nat->dnat_port_en)
++		zx_pp_acl_set_bits8(local, 0x134, nat->dnat_port, 16);
 +
 +	/* cla_set_ipv4_hash_table(): dest[i] = (L[41-i]>>2) | (L[42-i]<<6). */
 +	for (i = 0; i < 42; i++)
@@ -2996,7 +3012,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	if (!ret)
 +		ret = zx_pp_acl_extern_write(o, f->hash, src_ip, dst_ip,
 +					     ip_proto, sport, dport,
-+					     priv->in_port, out_port);
++					     priv->in_port, out_port, &nat);
 +	if (ret) {
 +		clear_bit(hash, o->hash_bitmap);
 +		goto err;
