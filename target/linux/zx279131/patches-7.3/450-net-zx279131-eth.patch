@@ -10,7 +10,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 ---
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279131-eth.c
-@@ -0,0 +1,3672 @@
+@@ -0,0 +1,3718 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE ZX279131 PP/SW + 4x internal GE PHY Ethernet driver.
@@ -1780,38 +1780,152 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	}
 +}
 +
++static int zx_pp_write_cla_extra_index(struct zx_eth *g)
++{
++	static const u32 idx_cfg[16] = {
++		0x0000, 0x0505, 0x0505, 0x0505, 0x0505, 0x0505, 0x0505, 0x0505,
++		0x0505, 0x0505, 0x0505, 0x5101, 0x0404, 0x0000, 0x0000, 0x0000,
++	};
++	u32 buf[5];
++	u32 i;
++	int ret;
++
++	for (i = 0; i < 16; i++) {
++		memset(buf, 0, sizeof(buf));
++		buf[4] = idx_cfg[i];
++		ret = zx_pp_cla_write_words(g, 0, i, buf, 5);
++		if (ret)
++			return ret;
++	}
++	return 0;
++}
++
++static int zx_pp_write_cla_extra_rules(struct zx_eth *g)
++{
++	static const u32 tmpl[10][18] = {
++	{
++		0x0016a492u, 0x80000000u, 0x2100e0c0u, 0x00002001u, 0x00000000u, 0x00000000u,
++		0xf0000000u, 0xfffff00fu, 0xffffffffu, 0xffffffffu, 0x00000fffu, 0x00000000u,
++		0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
++	},
++	{
++		0x0016a492u, 0x80000000u, 0x2100e0c0u, 0x00002001u, 0x00000000u, 0x00000000u,
++		0xf0000000u, 0xfffff00fu, 0xffffffffu, 0xffffffffu, 0x00000fffu, 0x00000000u,
++		0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000800u,
++	},
++	{
++		0xdb6db6dbu, 0x616b6db6u, 0xe0c0a080u, 0x61412100u, 0xe1c1a181u, 0x62422201u,
++		0x00002002u, 0xfffffff0u, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
++		0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0x00000fffu, 0x00000400u,
++	},
++	{
++		0xdb6db6dbu, 0x616b6db6u, 0xe0c0a080u, 0x61412100u, 0xe1c1a181u, 0x62422201u,
++		0x00002002u, 0xfffffff0u, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
++		0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0x00000fffu, 0x00000c00u,
++	},
++	{
++		0x05a92490u, 0xe0000000u, 0xe0c08000u, 0x20012100u, 0x00000000u, 0x00000000u,
++		0xf0000000u, 0xf00fcfffu, 0xfffff00fu, 0xffffffffu, 0xffffffffu, 0x00000fffu,
++		0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x40000000u, 0x00000000u,
++	},
++	{
++		0x05a92490u, 0xe0000000u, 0xe0c08000u, 0x20012100u, 0x00000000u, 0x00000000u,
++		0xf0000000u, 0xf00fcfffu, 0xfffff00fu, 0xffffffffu, 0xffffffffu, 0x00000fffu,
++		0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x40000000u, 0x00000800u,
++	},
++	{
++		0xdb6db6d8u, 0xeadb6db6u, 0xa0806000u, 0x2100e0c0u, 0xa1816141u, 0x2201e1c1u,
++		0xf0026242u, 0x00ff0fffu, 0xfffffff0u, 0xffffffffu, 0xffffffffu, 0xffffffffu,
++		0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0x4fffffffu, 0x00000400u,
++	},
++	{
++		0xdb6db6d8u, 0xeadb6db6u, 0xa0806000u, 0x2100e0c0u, 0xa1816141u, 0x2201e1c1u,
++		0xf0026242u, 0x00ff0fffu, 0xfffffff0u, 0xffffffffu, 0xffffffffu, 0xffffffffu,
++		0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0x4fffffffu, 0x00000c00u,
++	},
++	{
++		0x0016db6du, 0x60000000u, 0x02e2c2a2u, 0x00034323u, 0x00000000u, 0x00000000u,
++		0xf0000000u, 0xfffff00fu, 0xffffffffu, 0xffffffffu, 0x00000fffu, 0x00000000u,
++		0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
++	},
++	{
++		0x0016db6du, 0xa0000000u, 0x432302e2u, 0x00038363u, 0x00000000u, 0x00000000u,
++		0xf0000000u, 0xfffff00fu, 0xffffffffu, 0xffffffffu, 0x00000fffu, 0x00000000u,
++		0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
++	},
++	};
++	u32 i;
++	int ret;
++
++	for (i = 0; i < 10; i++) {
++		u32 base = 8 + i * 8;
++
++		ret = zx_pp_cla_write_words(g, 1, base, tmpl[0], 18);
++		if (ret)
++			return ret;
++		ret = zx_pp_cla_write_words(g, 1, base + 1, tmpl[1], 18);
++		if (ret)
++			return ret;
++		ret = zx_pp_cla_write_words(g, 1, base + 2, tmpl[2], 18);
++		if (ret)
++			return ret;
++		ret = zx_pp_cla_write_words(g, 1, base + 3, tmpl[3], 18);
++		if (ret)
++			return ret;
++	}
++	ret = zx_pp_cla_write_words(g, 1, 88, tmpl[0], 18);
++	if (ret)
++		return ret;
++	ret = zx_pp_cla_write_words(g, 1, 89, tmpl[1], 18);
++	if (ret)
++		return ret;
++	ret = zx_pp_cla_write_words(g, 1, 98, tmpl[2], 18);
++	if (ret)
++		return ret;
++	ret = zx_pp_cla_write_words(g, 1, 99, tmpl[3], 18);
++	if (ret)
++		return ret;
++
++	for (i = 0; i < 10; i++) {
++		u32 base = 136 + i * 8;
++
++		ret = zx_pp_cla_write_words(g, 1, base, tmpl[4], 18);
++		if (ret)
++			return ret;
++		ret = zx_pp_cla_write_words(g, 1, base + 1, tmpl[5], 18);
++		if (ret)
++			return ret;
++		ret = zx_pp_cla_write_words(g, 1, base + 2, tmpl[6], 18);
++		if (ret)
++			return ret;
++		ret = zx_pp_cla_write_words(g, 1, base + 3, tmpl[7], 18);
++		if (ret)
++			return ret;
++	}
++	ret = zx_pp_cla_write_words(g, 1, 216, tmpl[4], 18);
++	if (ret)
++		return ret;
++	ret = zx_pp_cla_write_words(g, 1, 217, tmpl[5], 18);
++	if (ret)
++		return ret;
++	ret = zx_pp_cla_write_words(g, 1, 226, tmpl[6], 18);
++	if (ret)
++		return ret;
++	ret = zx_pp_cla_write_words(g, 1, 227, tmpl[7], 18);
++	if (ret)
++		return ret;
++	ret = zx_pp_cla_write_words(g, 1, 220, tmpl[8], 18);
++	if (ret)
++		return ret;
++	ret = zx_pp_cla_write_words(g, 1, 222, tmpl[9], 18);
++	if (ret)
++		return ret;
++	return 0;
++}
++
 +static int zx_pp_program_cla_tables_static(struct zx_eth *g)
 +{
-+	static const u32 payload_t0[18] = {
-+		0x00002492, 0x80000000, 0x2100e0c0, 0x00000001,
-+		0x00000000, 0x00000000, 0xf0000000, 0xfffff00f,
-+		0xffffffff, 0x00000fff, 0x00000000, 0x00000000,
-+		0x00000000, 0x00000000, 0x00000000, 0x00000000,
-+		0x00000000, 0x00000000,
-+	};
-+	static const u32 payload_t1[18] = {
-+		0xdb6db6db, 0x60036db6, 0xe0c0a080, 0x61412100,
-+		0xe1c1a181, 0x62422201, 0x00000002, 0xfffffff0,
-+		0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff,
-+		0xffffffff, 0xffffffff, 0xffffffff, 0x00000fff,
-+		0x00000000, 0x00000000,
-+	};
-+	static const u32 payload_t2[18] = {
-+		0x0016a492, 0x80000000, 0x2100e0c0, 0x00002001,
-+		0x00000000, 0x00000000, 0xf0000000, 0xfffff00f,
-+		0xffffffff, 0xffffffff, 0x00000fff, 0x00000000,
-+		0x00000000, 0x00000000, 0x00000000, 0x00000000,
-+		0x00000000, 0x00000000,
-+	};
-+	static const u32 payload_t3[18] = {
-+		0xdb6db6db, 0x616b6db6, 0xe0c0a080, 0x61412100,
-+		0xe1c1a181, 0x62422201, 0x00002002, 0xfffffff0,
-+		0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff,
-+		0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff,
-+		0x00000fff, 0x00000000,
-+	};
 +	u32 zero18[18] = { 0 };
-+	u32 tmp[18];
 +	u32 i;
 +	int j, ret;
 +
@@ -1831,59 +1945,18 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +		if (ret)
 +			return ret;
 +	}
-+	for (i = 0; i < 0x80; i++) {
++	for (i = 0; i < 0x100; i++) {
 +		ret = zx_pp_cla_write_words(g, 1, i, zero18, 18);
 +		if (ret)
 +			return ret;
 +	}
 +
-+	for (i = 15; i < 103; i += 8) {
-+		u32 base = i - 3;
-+
-+		ret = zx_pp_cla_write_words(g, 1, base, payload_t0, 18);
-+		if (ret)
-+			return ret;
-+		memcpy(tmp, payload_t0, sizeof(tmp));
-+		tmp[17] = 0x800;
-+		ret = zx_pp_cla_write_words(g, 1, base + 1, tmp, 18);
-+		if (ret)
-+			return ret;
-+		memcpy(tmp, payload_t1, sizeof(tmp));
-+		tmp[17] = 0x400;
-+		ret = zx_pp_cla_write_words(g, 1, base + 2, tmp, 18);
-+		if (ret)
-+			return ret;
-+		memcpy(tmp, payload_t1, sizeof(tmp));
-+		tmp[17] = 0xc00;
-+		ret = zx_pp_cla_write_words(g, 1, base + 3, tmp, 18);
-+		if (ret)
-+			return ret;
-+	}
-+
-+	ret = zx_pp_cla_write_words(g, 1, 0x58, payload_t2, 18);
++	ret = zx_pp_write_cla_extra_rules(g);
 +	if (ret)
 +		return ret;
-+	memcpy(tmp, payload_t2, sizeof(tmp));
-+	tmp[17] = 0x800;
-+	ret = zx_pp_cla_write_words(g, 1, 0x59, tmp, 18);
++	ret = zx_pp_write_cla_extra_index(g);
 +	if (ret)
 +		return ret;
-+	memcpy(tmp, payload_t3, sizeof(tmp));
-+	tmp[17] = 0x400;
-+	ret = zx_pp_cla_write_words(g, 1, 0x62, tmp, 18);
-+	if (ret)
-+		return ret;
-+	memcpy(tmp, payload_t3, sizeof(tmp));
-+	tmp[17] = 0xc00;
-+	ret = zx_pp_cla_write_words(g, 1, 0x63, tmp, 18);
-+	if (ret)
-+		return ret;
-+
-+	for (i = 0; i < 0x10; i++) {
-+		ret = zx_pp_cla_write_words(g, 0, i, zero18, 18);
-+		if (ret)
-+			return ret;
-+	}
 +
 +	for (j = 0; j < 2; j++) {
 +		ret = zx_pp_opc_write_static(g, j, 3, 0, 0, 0, 0);
@@ -2457,7 +2530,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +		if (o->hw_cla_active) {
 +			memset(buf, 0, sizeof(buf));
 +			for (i = 0; i < 16; i++)
-+				zx_pp_cla_write(g, 0, i, buf, 18);
++				zx_pp_cla_write_words(g, 0, i, buf, 5);
 +			writel(o->saved4050, g->pp + 0x4050);
 +			writel(o->saved4088, g->pp + 0x4088);
 +			o->hw_cla_active = false;
@@ -2470,35 +2543,8 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +
 +	if (!o->hw_cla_active) {
 +		u32 u1 = ((o->saved4088 & 0x3f0) ? (o->saved4088 & 0x3f0) : 0x75) | 5;
-+		u32 c = 0, d = 0x100, e = 0x20000, f = 0x3000000;
 +
-+		for (i = 0; i < 16; i++) {
-+			memset(buf, 0, sizeof(buf));
-+			if (i <= 13) {
-+				buf[0] = d | f | c | e;
-+				buf[1] = (d + 0x400) | (c + 4) |
-+					 (f + 0x4000000) | (e + 0x40000);
-+				buf[2] = buf[0] | 0x80808080;
-+				buf[3] = buf[1] | 0x80808080;
-+				buf[4] = 0x140000;
-+				if (!((0x2001UL >> i) & 1)) {
-+					buf[4] = 0x1400f0;
-+					if (i == 0xb)
-+						buf[4] = 0x1400f3;
-+					else if (i == 0xc)
-+						buf[4] = 0x1400fc;
-+				}
-+			} else {
-+				buf[4] = 0x40000;
-+			}
-+			if (zx_pp_cla_write(g, 0, i, buf, 18))
-+				break;
-+			c += 8;
-+			d += 0x800;
-+			e += 0x80000;
-+			f += 0x8000000;
-+		}
-+		if (i < 0x10)
++		if (zx_pp_write_cla_extra_index(g))
 +			return;
 +		writel(0x7fff479e, g->pp + 0x4050);
 +		writel(u1, g->pp + 0x4088);
@@ -2507,9 +2553,9 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +		o->hw_cla_active = true;
 +	}
 +	if (o->dn_flows)
-+		writel((o->saved4048 & 0xffff3ff6u) | 0x33810, g->pp + 0x4048);
++		writel((o->saved4048 & 0xffff3ff6u) | 0x33818, g->pp + 0x4048);
 +	else
-+		writel((o->saved4048 & 0xffff7ff6u) | 0x37810, g->pp + 0x4048);
++		writel((o->saved4048 & 0xffff7ff6u) | 0x37818, g->pp + 0x4048);
 +}
 +
 +static struct zx_pp_flow *zx_pp_flow_lookup_locked(struct zx_pp_offload *o,
