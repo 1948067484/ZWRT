@@ -351,6 +351,13 @@ struct nnp_flow_stat_bind {
 	u16 frame_bytes;
 };
 
+/* Automatic SDT5 upsert calls only, excluding manual writes and packet hits. */
+struct nnp_pppoe_auto_stats {
+	u64 attempts;
+	u64 failures;
+	int last_errno; /* Most recent failure, zero until the first failure. */
+};
+
 struct nnp_ft_state {
 	struct list_head block_cb_list;
 	struct nnp_kmod_priv *vpriv;
@@ -434,6 +441,8 @@ struct nnp_ft_state {
 	struct nnp_ipv6_exact40_spec v6e_scratch;
 	struct nnp_ipv6_napt66_spec v6n_scratch;
 	struct nnp_pppoe_sess_spec ppp_scratch;
+	struct nnp_pppoe_auto_stats pppoe_in;
+	struct nnp_pppoe_auto_stats pppoe_push;
 
 	/* Zero-SLAB Hardware SE_STAT(0x1d) Static Pool (preserves 310 & 317) */
 	DECLARE_BITMAP(stat_used, NNP_SE_FAST_STAT_DEPTH);
@@ -605,6 +614,7 @@ struct nnp_kmod_priv {
 		u16  untagged_vid12;
 		u8   port_count;
 	} l2_bridges[NNP_MAX_L2_BRIDGES];
+	u64 l2_port_retry;
 	u16 port_default_vid12[NNP_SDT0_MAX_PORTS];
 	u16 l2_subif_sink_vid12;
 	u16 br_pseudo_vid_ref[16];
@@ -646,10 +656,12 @@ struct nnp_kmod_priv {
 	struct list_head l2_fdb_q;
 	u32 l2_fdb_q_len;
 	bool l2_fdb_work_busy;
+	bool l2_flush_pending;
 	struct {
 		bool active;
 		bool has_stat;
 		bool ext_learned;
+		u8   flush_failures;
 		u8   dmac[6];
 		u16  vid12;
 		u16  br_raw_vid;
@@ -663,6 +675,7 @@ struct nnp_kmod_priv {
 	struct {
 		bool active;
 		u8   addr[6];
+		u8   flush_failures;
 		u16  vid12;
 		int  br_ifindex;
 		u64  port_mask;
