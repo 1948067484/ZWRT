@@ -1990,14 +1990,14 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +		writel(0, g->pp + 0x280 + 4 * i);
 +	}
 +
-+	writel(0x7fff7fff, g->pp + 0x4488);
++	writel(0x47d047d0, g->pp + 0x4488);
 +	writel(0xe0000000, g->pp + 0x4134);
 +	writel(0xe4e4, g->pp + 0x4058);
 +	writel(0, g->pp + 0x40e4);
-+	writel(0, g->pp + 0x4174);
++	writel(3, g->pp + 0x4174);
 +	writel(0, g->pp + 0x4178);
 +	writel(0xf, g->pp + 0x41d8);
-+	writel(1, g->pp + 0x408c);
++	writel(0, g->pp + 0x408c);
 +
 +	ret = zx_pp_program_cla_tables_static(g);
 +	if (ret) {
@@ -2225,7 +2225,20 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +
 +static void zx_pp_write_onu_mac_pp(struct zx_eth *g, int idx, const u8 *mac)
 +{
-+	zx_pp_write_onu_mac_hw(g, idx, mac);
++	u32 hi = ((u32)mac[0] << 8) | mac[1];
++	u32 lo = ((u32)mac[2] << 24) | ((u32)mac[3] << 16) |
++		 ((u32)mac[4] << 8) | mac[5];
++	u32 off = (u32)idx * 8;
++
++	if (idx <= 7) {
++		writel(lo, g->pp + off + 4);
++		writel((readl(g->pp + off + 8) & 0xffff0000) | hi,
++		       g->pp + off + 8);
++	} else {
++		writel(lo, g->pp + off + 0x460);
++		writel((readl(g->pp + off + 0x464) & 0xffff0000) | hi,
++		       g->pp + off + 0x464);
++	}
 +}
 +
 +static void zx_pp_set_bits(u32 *buf, u32 bit, u32 val, u32 nbits)
@@ -2562,20 +2575,20 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	}
 +
 +	if (!o->hw_cla_active) {
-+		u32 u1 = ((o->saved4088 & 0x3f0) ? (o->saved4088 & 0x3f0) : 0x75) | 5;
++		u32 u1 = (o->saved4088 & ~0xcu) | 4;
 +
 +		if (zx_pp_write_cla_extra_index(g))
 +			return;
-+		writel(0x7fff479e, g->pp + 0x4050);
++		writel(0x477e45dc, g->pp + 0x4050);
 +		writel(u1, g->pp + 0x4088);
-+		writel(1, g->pp + 0x408c);
-+		writel(0, g->pp + 0x4174);
++		writel(0, g->pp + 0x408c);
++		writel(3, g->pp + 0x4174);
 +		o->hw_cla_active = true;
 +	}
 +	if (o->dn_flows)
-+		writel((o->saved4048 & 0xffff3ff6u) | 0x33818, g->pp + 0x4048);
++		writel((o->saved4048 & ~0x2008u), g->pp + 0x4048);
 +	else
-+		writel((o->saved4048 & 0xffff7ff6u) | 0x37818, g->pp + 0x4048);
++		writel((o->saved4048 & ~0x2008u), g->pp + 0x4048);
 +}
 +
 +static struct zx_pp_flow *zx_pp_flow_lookup_locked(struct zx_pp_offload *o,
