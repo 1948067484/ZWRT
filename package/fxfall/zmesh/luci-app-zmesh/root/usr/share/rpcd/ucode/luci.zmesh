@@ -20,6 +20,8 @@ const STOCK_LED_OFF = '/var/run/rtl9617c_leds_off';
 const LED_LOCATE_PID = '/tmp/zmesh-led-locate.pid';
 const LED_LOCATE_SNAP = '/tmp/zmesh-led-locate.json';
 const SR1010_NETLED_PID = '/var/run/sr1010-netled.pid';
+const FTTR_FDB_PATH = '/sys/kernel/debug/nnp/fttr_fdb';
+const FTTR_FDB_MAX_AGE_MS = 300000;
 
 const LED_NETDEV_MODES = [
 	'link', 'link_10', 'link_100', 'link_1000', 'link_2500', 'link_5000', 'link_10000',
@@ -2466,7 +2468,7 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 				if (length(am_lc) >= 12)
 					mesh_by_mac[am_lc] = mn;
 			}
-			const pending_onus = [];
+			let pending_onus = [];
 			const apply_fttr_match = function(matched, o, sn_clean, is_on, onu_rx, onu_tx, olt_rx, health, raw_unis, build_fttr_ports) {
 				merged_ids[matched.node_id] = true;
 				matched.fttr_merged = true;
@@ -2582,7 +2584,7 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 					return out_ports;
 				};
 
-				const omac_lc = lc(trim('' + (o.mac || '')));
+				const omac_lc = lc(trim('' + (o.mac || o.mgmt_mac || '')));
 				const matched = mesh_by_sn[sn_lc] || (length(omac_lc) >= 12 ? mesh_by_mac[omac_lc] : null) || null;
 				if (matched && !merged_ids[matched.node_id]) {
 					apply_fttr_match(matched, o, sn_clean, is_on, onu_rx, onu_tx, olt_rx, health, raw_unis, build_fttr_ports);
@@ -2592,9 +2594,103 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 					});
 				}
 			}
+			/* Secondary match via fresh NNP FTTR FDB entries: require a unique 1:1
+			 * online ONU (matching data_gem when known) <-> Mesh AL MAC pair so
+			 * client MACs and cross-ONU conflicts never cause a false merge.
+			 */
+			if (length(pending_onus) > 0) {
+				const fdb_raw = readfile(FTTR_FDB_PATH);
+				if (type(fdb_raw) == 'string' && length(fdb_raw) > 0) {
+					const pending_by_oid = {};
+					const dup_oid = {};
+					for (let po in pending_onus) {
+						if (!po.is_on || po.o.onu_id == null)
+							continue;
+						const oid_k = '' + (+po.o.onu_id);
+						if (pending_by_oid[oid_k]) {
+							dup_oid[oid_k] = true;
+							delete pending_by_oid[oid_k];
+						} else if (!dup_oid[oid_k]) {
+							pending_by_oid[oid_k] = po;
+						}
+					}
+					const onu_cands = {};
+					const node_cands = {};
+					for (let line in split(fdb_raw, '\n')) {
+						let fmac = '', fgem = -1, foid = '', fage = -1;
+						for (let tok in split(trim(line), /[ \t]+/)) {
+							if (substr(tok, 0, 4) == 'mac=') {
+								const mv = match(substr(tok, 4), /^([0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5})$/);
+								if (mv)
+									fmac = lc(mv[1]);
+							} else if (substr(tok, 0, 6) == 'gem=0x') {
+								const gv = match(substr(tok, 6), /^([0-9a-fA-F]+)$/);
+								if (gv)
+									fgem = int(gv[1], 16);
+							} else if (substr(tok, 0, 4) == 'onu=') {
+								const ov = match(substr(tok, 4), /^([0-9]+)$/);
+								if (ov)
+									foid = '' + (+ov[1]);
+							} else if (substr(tok, 0, 7) == 'age_ms=') {
+								const av = match(substr(tok, 7), /^([0-9]+)$/);
+								if (av)
+									fage = +av[1];
+							}
+						}
+						if (!length(fmac) || fgem < 0 || !length(foid) || fage < 0)
+							continue;
+						if (fage > FTTR_FDB_MAX_AGE_MS)
+							continue;
+						const mn = mesh_by_mac[fmac];
+						if (!mn || !mn.online || merged_ids[mn.node_id])
+							continue;
+						/* Only direct hop-1 non-wireless candidates on fttr0 (or unresolved port) */
+						if (+(mn.hops || 1) > 1)
+							continue;
+						if (mn.backhaul_type == '80211s' || mn.backhaul_type == 'wds' || mn.backhaul_type == 'mwds')
+							continue;
+						const mn_if = lc(trim('' + (mn.rx_ifname || mn.backhaul_port || '')));
+						if (length(mn_if) > 0 && mn_if != 'fttr0')
+							continue;
+						const po = pending_by_oid[foid];
+						if (!po)
+							continue;
+						const dgem = +(po.o.data_gem || 0);
+						if (dgem > 0 && fgem != dgem)
+							continue;
+						if (!onu_cands[foid])
+							onu_cands[foid] = {};
+						onu_cands[foid][mn.node_id] = mn;
+						if (!node_cands[mn.node_id])
+							node_cands[mn.node_id] = {};
+						node_cands[mn.node_id][foid] = true;
+					}
+					const still_pending = [];
+					for (let po in pending_onus) {
+						const foid = (po.is_on && po.o.onu_id != null) ? ('' + (+po.o.onu_id)) : '';
+						const oc = length(foid) > 0 ? onu_cands[foid] : null;
+						const okeys = oc ? keys(oc) : [];
+						if (length(okeys) == 1) {
+							const nid = okeys[0];
+							const nc = node_cands[nid];
+							const mn = oc[nid];
+							if (nc && length(keys(nc)) == 1 && mn && !merged_ids[mn.node_id]) {
+								apply_fttr_match(mn, po.o, po.sn_clean, po.is_on, po.onu_rx, po.onu_tx, po.olt_rx, po.health, po.raw_unis, po.build_fttr_ports);
+								continue;
+							}
+						}
+						push(still_pending, po);
+					}
+					pending_onus = still_pending;
+				}
+			}
 			const unmatched_fttr_nodes = [];
 			for (let mn in nodes) {
 				if (mn.node_id == ctrl_mac || merged_ids[mn.node_id] || !mn.online)
+					continue;
+				if (+(mn.hops || 1) > 1)
+					continue;
+				if (mn.backhaul_type == '80211s' || mn.backhaul_type == 'wds' || mn.backhaul_type == 'mwds')
 					continue;
 				if (lc(mn.rx_ifname || '') == 'fttr0' || uc(mn.backhaul_port || '') == 'FTTR0')
 					push(unmatched_fttr_nodes, mn);
@@ -2616,7 +2712,7 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 				const sn_lc = po.sn_lc;
 				const is_on = po.is_on;
 				const onu_ov = lookup_override(overrides, `fttr-${sn_lc}`);
-				const onu_name = o.alias || `FTTR-ONU-${o.onu_id || 1}`;
+				const onu_name = o.alias || `FTTR-ONU-${o.onu_id != null ? o.onu_id : 1}`;
 				push(nodes, {
 					node_id: `fttr-${sn_lc}`,
 					al_mac: o.mac || sn_clean,
