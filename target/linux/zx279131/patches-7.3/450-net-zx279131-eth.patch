@@ -10,7 +10,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 ---
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279131-eth.c
-@@ -0,0 +1,3891 @@
+@@ -0,0 +1,3864 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE ZX279131 PP/SW + 4x internal GE PHY Ethernet driver.
@@ -2140,106 +2140,39 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +}
 +
 +/*
-+ * Pack an exact-match IPv4 TCP/UDP rule into the 43-byte local form expected
-+ * by the stock cla_set_ipv4_hash_table() repacker.  The hardware slot stores
-+ * that local form byte-reversed with a 2-bit shift (42 bytes plus the
-+ * trailing byte derived from local[0]).
-+ *
-+ * The header/tail enable bits come from the hardware-verified T60G
-+ * acceptance slot.  MACs are installed through the RX MAC tables and are not
-+ * part of this ACL entry.  In the local buffer, LSB-first field offsets are:
-+ *   0x6e: ip_proto (8)      0x7e: src_ip (32)
-+ *   0x9e: dst_ip (32)       0xbe: sport (16)      0xce: dport (16)
-+ *   bits 9..13: in_port (5)  bits 4..6 / 63 / 64..65: out_port (3/1/2)
-+ * Note that src/dst order here is the reverse of the internal CLA key d[].
++ * Stock aclSetExternHashTable() IPv4/direction-0 path (hardware-verified):
++ * copy the 68-byte internal fast-path rule (d[0..16]), append byte 0x03,
++ * then pack 69 bytes with cla_set_ipv6_hash_table():
++ *   hw[i] = (L[67-i] >> 2) | ((L[68-i] & 3) << 6), i=0..67
++ *   hw[68] = L[0] << 6
 + */
-+#define ZX_PP_ACL_LOCAL_SIZE	43
-+
-+static void zx_pp_acl_set_bits8(u8 *buf, u32 bit, u32 val, u32 nbits)
-+{
-+	u32 i;
-+
-+	for (i = 0; i < nbits; i++) {
-+		u32 p = bit + i;
-+		u8 m = 1u << (p & 7);
-+
-+		if ((val >> i) & 1)
-+			buf[p >> 3] |= m;
-+		else
-+			buf[p >> 3] &= ~m;
-+	}
-+}
-+
 +static int __maybe_unused zx_pp_acl_extern_write(struct zx_pp_offload *o, u16 idx,
-+				  u32 src_ip, u32 dst_ip, u8 ip_proto,
-+				  u16 sport, u16 dport, int in_port, int out_port,
-+				  const struct zx_pp_nat_cfg *nat)
++						 const u32 *rule)
 +{
-+	static const u8 local_template[ZX_PP_ACL_LOCAL_SIZE] = {
-+		0x84, 0x40, 0x00, 0x40, 0x00, 0x80, 0x00, 0x38,
-+		0x04, 0x00, 0x04, 0x04, 0x00, 0x40, 0x04, 0x00,
-+		0x2a, 0x70, 0xa1, 0x01, 0x2a, 0xb0, 0xb7, 0x01,
-+		0x10, 0x67, 0x0c, 0x35, 0x00, 0x00, 0x00, 0x80,
-+		0x2c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00,
-+		0x00, 0x00, 0x01,
-+	};
-+	u8 local[ZX_PP_ACL_LOCAL_SIZE];
-+	u8 hw[ZX_PP_ACL_LOCAL_SIZE];
++	u8 local[69];
++	u8 hw[69];
 +	void __iomem *slot;
 +	u32 w;
 +	int i;
 +
-+	if (in_port < 0 || in_port > 0x1f || out_port < 0 || out_port > 7)
-+		return -EINVAL;
-+	if (ip_proto != IPPROTO_TCP && ip_proto != IPPROTO_UDP)
-+		return -EOPNOTSUPP;
 +	slot = zx_pp_acl_slot(o, idx);
 +	if (!slot)
 +		return -ENXIO;
-+
-+	memcpy(local, local_template, sizeof(local));
-+	zx_pp_acl_set_bits8(local, 9, in_port & 0x1f, 5);
-+	zx_pp_acl_set_bits8(local, 4, out_port & 7, 3);
-+	zx_pp_acl_set_bits8(local, 63, out_port & 1, 1);
-+	zx_pp_acl_set_bits8(local, 64, (out_port >> 1) & 3, 2);
-+	zx_pp_acl_set_bits8(local, 0x6e, ip_proto, 8);
-+	zx_pp_acl_set_bits8(local, 0x7e, src_ip >> 16, 16);
-+	zx_pp_acl_set_bits8(local, 0x8e, src_ip & 0xffff, 16);
-+	zx_pp_acl_set_bits8(local, 0x9e, dst_ip >> 16, 16);
-+	zx_pp_acl_set_bits8(local, 0xae, dst_ip & 0xffff, 16);
-+	zx_pp_acl_set_bits8(local, 0xbe, sport, 16);
-+	zx_pp_acl_set_bits8(local, 0xce, dport, 16);
-+	/*
-+	 * Action/NAT bits from tm_acl_get_fastHashRule()'s 68-byte internal
-+	 * rule.  Bits 0..0xdd of the internal and compacted forms coincide;
-+	 * the 16-bit port fields live in the compacted tail (internal 0x1e2
-+	 * -> compact 0x112, internal 0x203/0x204 -> compact 0x133/0x134).
-+	 */
-+	zx_pp_acl_set_bits8(local, 0x2a, nat->dmac_en, 1);
-+	zx_pp_acl_set_bits8(local, 0x2c, nat->dnat_ip_en, 1);
-+	zx_pp_acl_set_bits8(local, 0x2d, nat->snat_ip_en, 1);
-+	zx_pp_acl_set_bits8(local, 0x2e, nat->snat_port_en, 1);
-+	if (nat->snat_port_en)
-+		zx_pp_acl_set_bits8(local, 0x112, nat->snat_port, 16);
-+	zx_pp_acl_set_bits8(local, 0x133, nat->dnat_port_en, 1);
-+	if (nat->dnat_port_en)
-+		zx_pp_acl_set_bits8(local, 0x134, nat->dnat_port, 16);
-+
-+	/* cla_set_ipv4_hash_table(): dest[i] = (L[41-i]>>2) | (L[42-i]<<6). */
-+	for (i = 0; i < 42; i++)
-+		hw[i] = ((local[41 - i] >> 2) |
-+			 ((local[42 - i] & 3) << 6)) & 0xff;
-+	hw[42] = (local[0] << 6) & 0xff;
++	memcpy(local, rule, 68);
++	local[68] = 3;
++	for (i = 0; i < 68; i++)
++		hw[i] = ((local[67 - i] >> 2) |
++			 ((local[68 - i] & 3) << 6)) & 0xff;
++	hw[68] = (local[0] << 6) & 0xff;
 +
 +	memset_io(slot, 0, ZX_PP_ACL_SLOT_SIZE);
-+	for (i = 0; i < 10; i++) {
++	for (i = 0; i < 17; i++) {
 +		w = (u32)hw[4 * i] | ((u32)hw[4 * i + 1] << 8) |
 +		    ((u32)hw[4 * i + 2] << 16) |
 +		    ((u32)hw[4 * i + 3] << 24);
 +		writel(w, slot + 4 * i);
 +	}
-+	writew((u16)hw[40] | ((u16)hw[41] << 8), slot + 40);
-+	writeb(hw[42], slot + 42);
++	writeb(hw[68], slot + 68);
 +	mb();
 +	return 0;
 +}
@@ -2252,6 +2185,24 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +		memset_io(slot, 0, ZX_PP_ACL_SLOT_SIZE);
 +		mb();
 +	}
++}
++
++/* cla_set_valid_table(): slot idx -> opc=e, word idx>>2, bit idx&3. */
++static int zx_pp_slot_valid_set(struct zx_pp_offload *o, u16 idx, bool enable)
++{
++	u32 reg = idx >> 2;
++	u32 bit = 1u << (idx & 3);
++	u32 val = 0;
++	int ret;
++
++	ret = zx_pp_cla_read_words(o->g, 0x0e | 0x40, reg, &val, 1);
++	if (ret)
++		return ret;
++	if (enable)
++		val |= bit;
++	else
++		val &= ~bit;
++	return zx_pp_cla_write_words(o->g, 0x0e, reg, &val, 1);
 +}
 +
 +static int zx_pp_cla_write(struct zx_eth *g, u32 opc, u32 idx,
@@ -2331,7 +2282,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	buf[0x3b] &= ~0x7u;
 +
 +	for (i = 0; i < 23; i++) {
-+		u32 bit = 0x8e + i * 16;
++		u32 bit = 0x6e + i * 16;
 +		u32 v = 0;
 +		int b;
 +
@@ -2646,6 +2597,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	u32 zero[18] = {0};
 +	u32 z1[2] = {0};
 +
++	zx_pp_slot_valid_set(o, f->hash, false);
 +	zx_pp_cla_hash_write(o->g, f->bank, f->hash, zero, 18);
 +	zx_pp_acl_extern_clear(o, f->hash);
 +	zx_pp_cla_write(o->g, 0x1c, f->hash + 1, z1, 2);
@@ -2968,10 +2920,14 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	zx_pp_set_bits(d, 0xce, dst_ip & 0xffff, 16);
 +	zx_pp_set_bits(d, 0xde, sport, 16);
 +	zx_pp_set_bits(d, 0xee, dport, 16);
++	/*
++	 * Hardware-verified on T60G: a working IPv4 hash rule has d14=0,
++	 * d15=0 (unless SNAT port sets bits 2..17) and d16=3.  Egress/NH
++	 * indices belong to the ONU-MAC/OPC tables, not d15.
++	 */
 +	d[14] = 0;
-+	d[15] = ((u32)(f->egress_idx & 0xf) << 27) |
-+		((u32)(nh_idx & 0x1ff) << 18);
-+	d[16] = 0x80000000u | (((hash + 1) & 0x7ff) << 20) | 3u;
++	d[15] = 0;
++	d[16] = 3;
 +	d[17] = 1;
 +
 +	ret = zx_pp_alloc_hash_addr(o, d, &hash_idx);
@@ -3003,6 +2959,23 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +
 +	ret = zx_pp_cla_hash_write(o->g, f->bank, hash, d, 18);
 +	if (ret) {
++		clear_bit(hash, o->hash_bitmap);
++		goto err;
++	}
++	ret = zx_pp_acl_extern_write(o, hash, d);
++	if (ret) {
++		u32 zero_rule[18] = {0};
++
++		zx_pp_cla_hash_write(o->g, f->bank, hash, zero_rule, 18);
++		clear_bit(hash, o->hash_bitmap);
++		goto err;
++	}
++	ret = zx_pp_slot_valid_set(o, hash, true);
++	if (ret) {
++		u32 zero_rule[18] = {0};
++
++		zx_pp_acl_extern_clear(o, hash);
++		zx_pp_cla_hash_write(o->g, f->bank, hash, zero_rule, 18);
 +		clear_bit(hash, o->hash_bitmap);
 +		goto err;
 +	}
