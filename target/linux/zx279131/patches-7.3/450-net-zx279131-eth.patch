@@ -2256,7 +2256,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	}
 +}
 +
-+static u16 zx_pp_crc16_poly(const u8 *data, int len, u32 poly)
++static u32 zx_pp_crc32_poly(const u8 *data, int len, u32 poly)
 +{
 +	u32 crc = 0;
 +	int i, b;
@@ -2270,14 +2270,14 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +				crc <<= 1;
 +		}
 +	}
-+	return crc & 0xffff;
++	return crc;
 +}
 +
 +static int zx_pp_alloc_hash_addr(struct zx_pp_offload *o, const u32 *key,
 +				 u16 *out)
 +{
 +	static const u32 polys[4] = {
-+		0x04c11db7, 0x1edc6f41, 0xf4acfb13, 0x32583499
++		0x1edc6f41, 0xf4acfb13, 0x32583499, 0x04c11db7
 +	};
 +	static const u16 bases[8] = {
 +		0x000, 0x100, 0x200, 0x280, 0x300, 0x340, 0x380, 0x3c0
@@ -2287,7 +2287,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	};
 +	u8 buf[0x48 + 4] = {0};
 +	u8 bytes[46];
-+	u16 cand[4];
++	u32 cand[4];
 +	int i, a;
 +
 +	memcpy(buf, key, 0x48);
@@ -2309,11 +2309,11 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +		bytes[2 * i + 1] = (v >> 8) & 0xff;
 +	}
 +	for (a = 0; a < 4; a++)
-+		cand[a] = zx_pp_crc16_poly(bytes, 46, polys[a]);
++		cand[a] = zx_pp_crc32_poly(bytes, 46, polys[a]);
 +
 +	for (a = 0; a < 8; a++) {
-+		u16 raw = cand[a & 3];
-+		u16 idx = (raw & masks[a]) + bases[a];
++		u32 raw = cand[a & 3];
++		u16 idx = ((raw & 0xffffu) & masks[a]) + bases[a];
 +
 +		if (!test_and_set_bit(idx, o->hash_bitmap)) {
 +			*out = idx;
@@ -2945,7 +2945,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	zx_pp_set_bits(d, 0xce, dst_ip & 0xffff, 16);
 +	zx_pp_set_bits(d, 0xde, sport, 16);
 +	zx_pp_set_bits(d, 0xee, dport, 16);
-+	d[14] = 0x002c0000u;
++	d[14] = 0x006c0000u;
 +	d[15] = ((u32)(f->egress_idx & 0xf) << 27) |
 +		((u32)(nh_idx & 0x1ff) << 18);
 +	d[16] = 0x80000003u;
