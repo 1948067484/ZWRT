@@ -10,7 +10,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 ---
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279131-eth.c
-@@ -0,0 +1,3864 @@
+@@ -0,0 +1,3883 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE ZX279131 PP/SW + 4x internal GE PHY Ethernet driver.
@@ -2316,7 +2316,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 + * selector entry 1; the selector entry points at OPC action slots 1..8
 + * and is referenced by the low 10 bits of CLA d[1].
 + */
-+static int __maybe_unused zx_pp_plain_sel_get_locked(struct zx_pp_offload *o, u16 *idx)
++static int zx_pp_plain_sel_get_locked(struct zx_pp_offload *o, u16 *idx)
 +{
 +	static const u32 action_words[8] = {
 +		0x00000000, 0x00800000, 0, 0, 0, 0, 0, 0
@@ -2345,7 +2345,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	return 0;
 +}
 +
-+static void __maybe_unused zx_pp_plain_sel_put_locked(struct zx_pp_offload *o)
++static void zx_pp_plain_sel_put_locked(struct zx_pp_offload *o)
 +{
 +	if (!o->plain_sel_ref)
 +		return;
@@ -2609,6 +2609,8 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	zx_pp_egress_release(o, f->egress_idx);
 +	zx_pp_rx_mac_release(o, f->rx_mac1);
 +	zx_pp_rx_mac_release(o, f->rx_mac2);
++	if (f->sel_idx)
++		zx_pp_plain_sel_put_locked(o);
 +	clear_bit(f->hash, o->hash_bitmap);
 +	hlist_del_init(&f->hnode);
 +	list_del(&f->list);
@@ -2908,10 +2910,20 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +		goto err;
 +	f->nh_idx = nh_idx;
 +
-+	/* Canonical 18-word IPv4 fast-path rule (tm_acl_get_fastHashRule). */
-+	d[0] = 0x40000084u;
-+	d[1] = 0x38408000u; /* action flags filled in below */
-+	d[2] = 0x04040004u | (2000u << 4);
++	ret = zx_pp_plain_sel_get_locked(o, &f->sel_idx);
++	if (ret)
++		goto err;
++
++	/*
++	 * Stock zx_pp_flow_replace(stock_flag=1) IPv4 field layout.
++	 * The tuple bits (0x8e..0xee) remain the vendor tm.ko fast-add layout;
++	 * the output/selector/context fields are restored from stock.
++	 */
++	d[0] = ((u32)(priv->in_port & 0x1f) << 9) |
++	       ((u32)out_port << 4) | 0x40000084u;
++	d[1] = ((u32)out_port << 31) | 0x38008000u |
++	       (f->sel_idx & 0x3ffu);
++	d[2] = 0x04040004u | ((u32)out_port >> 1);
 +	d[3] = 0;
 +	zx_pp_set_bits(d, 0x8e, ip_proto, 16);
 +	zx_pp_set_bits(d, 0x9e, src_ip >> 16, 16);
@@ -2920,14 +2932,10 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	zx_pp_set_bits(d, 0xce, dst_ip & 0xffff, 16);
 +	zx_pp_set_bits(d, 0xde, sport, 16);
 +	zx_pp_set_bits(d, 0xee, dport, 16);
-+	/*
-+	 * Hardware-verified on T60G: a working IPv4 hash rule has d14=0,
-+	 * d15=0 (unless SNAT port sets bits 2..17) and d16=3.  Egress/NH
-+	 * indices belong to the ONU-MAC/OPC tables, not d15.
-+	 */
-+	d[14] = 0;
-+	d[15] = 0;
-+	d[16] = 3;
++	d[14] = 0x002c0000u;
++	d[15] = ((u32)(f->egress_idx & 0xf) << 27) |
++		((u32)(nh_idx & 0x1ff) << 18);
++	d[16] = 0x80000003u;
 +	d[17] = 1;
 +
 +	ret = zx_pp_alloc_hash_addr(o, d, &hash_idx);
@@ -2935,6 +2943,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +		goto err;
 +	hash = hash_idx;
 +	f->hash = hash_idx;
++	d[16] |= ((hash + 1) & 0x7ffu) << 20;
 +	/* Hash rule NAT controls, matching tm_acl_get_fastHashRule layout. */
 +	if (nat.dnat_ip_en)
 +		zx_pp_set_bits(d, 0x2c, 1, 1);   /* d[1] bit12: DNAT IP */
@@ -2957,7 +2966,15 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +		nat.dnat_ip_en ? 'D' : '-', nat.dnat_port_en ? 'd' : '-',
 +		&nat.snat_ip, &nat.dnat_ip, nat.snat_port, nat.dnat_port);
 +
-+	ret = zx_pp_cla_hash_write(o->g, f->bank, hash, d, 18);
++	{
++		u32 z[2] = {0};
++
++		ret = zx_pp_cla_write(o->g, 0x1c, hash + 1, z, 2);
++		if (!ret)
++			ret = zx_pp_cla_write(o->g, 0x1d + f->bank, hash, z, 1);
++		if (!ret)
++			ret = zx_pp_cla_hash_write(o->g, f->bank, hash, d, 18);
++	}
 +	if (ret) {
 +		clear_bit(hash, o->hash_bitmap);
 +		goto err;
@@ -2999,6 +3016,8 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	if (f->snat_ip_en)
 +		zx_pp_egress_put_snat(o, f->egress_idx);
 +	zx_pp_egress_release(o, f->egress_idx);
++	if (f->sel_idx)
++		zx_pp_plain_sel_put_locked(o);
 +	o->failed++;
 +	kfree(f);
 +	mutex_unlock(&o->lock);
