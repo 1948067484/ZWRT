@@ -332,9 +332,6 @@ int nnp_pon_provision_gem(struct nnp_pon_ctx *pon, u16 gem_id,
 		if (nnp_pon_mode_is_xgmac(pon->pon_mode) && pon->pon_base)
 			eff_aes = aes_en &&
 				  !!(readl(pon->pon_base + 0x5a040U) & BIT(2));
-		else if (pon->pon_mode == NNP_PON_MODE_GPON)
-			eff_aes = aes_en ||
-				  test_bit(gem_id, pon->gpon_aes_ports);
 		nnp_pon_hw_write_ugem(pon, gem_id, eff_aes);
 	} else if (ds_en && pon->pon_mode == NNP_PON_MODE_GPON) {
 		nnp_pon_hw_write_ugem(pon, gem_id, false);
