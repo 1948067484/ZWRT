@@ -42,6 +42,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     env:
+      # ccache 默认上限 5G，加上 dl 缓存会顶到 GitHub 10G 仓库配额；限到 2G
+      CCACHE_MAXSIZE: 2G
       DEVICE: ${{ github.event.inputs.device }}
       EXTRA: ${{ github.event.inputs.extra_config }}
       RELEASE_TAG: ${{ (github.event.inputs.release_tag != '' && github.event.inputs.release_tag) || format('{0}-{1}-{2}', github.event.inputs.device, github.run_number, github.run_attempt) }}
@@ -102,7 +104,8 @@ jobs:
       - name: 缓存 ccache
         uses: actions/cache@v4
         with:
-          path: ~/.ccache
+          # OpenWrt rules.mk 默认 CCACHE_DIR=$(TOPDIR)/.ccache
+          path: .ccache
           key: ccache-${{ github.event.inputs.device }}-${{ github.run_id }}
           restore-keys: |
             ccache-${{ github.event.inputs.device }}-
@@ -120,6 +123,8 @@ jobs:
             echo "CONFIG_TARGET_zte_zx279133_DEVICE_${DEVICE}=y"
             echo "CONFIG_TARGET_ROOTFS_SQUASHFS=y"
             echo "CONFIG_TARGET_ROOTFS_INITRAMFS=y"
+            # CONFIG_CCACHE 只在 DEVEL 下可见，不设 DEVEL 时 make defconfig 会把它清掉
+            echo "CONFIG_DEVEL=y"
             echo "CONFIG_CCACHE=y"
 
             # NPU 超频：ZX279133 NPU / CCI / NPPT 频率调节（与 G7615AV5 一致）
