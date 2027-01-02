@@ -18,6 +18,7 @@
 #include "nnp_pon_hw.h"
 #include "nnp_kmod.h"
 #include "nnp_coord.h"
+#include "nnp_soe_ipsec.h"
 
 static const char *nnp_pon_mode_name(u8 mode);
 
@@ -4716,6 +4717,8 @@ static int nnp_pon_probe(struct platform_device *pdev)
 	}
 	netif_carrier_off(ndev);
 	WRITE_ONCE(priv->pon_ndev, ndev);
+	nnp_soe_ipsec_attach_netdev(container_of(priv, struct nnp_kmod_priv, base),
+				    ndev);
 
 	ret = nnp_pon_uapi_register(pon);
 	if (ret) {
