@@ -121,7 +121,7 @@ console.log('PASS A+B bridge ownership on save, apply, boot, hotplug and disable
 // and observe writes instead of clearing/reloading the shared UCI cache.
 async function applyWithNetwork(nextMode, readNetwork, disable = false) {
 	const calls = [];
-	let notice = '', confirm, parsed = 'ipoe_wan_only';
+	let notice = '', confirmDisable, parsed = 'ipoe_wan_only';
 	const app = vm.runInNewContext(
 		'(function(){String.prototype.format = function(s) { return this.replace("%s", s); };\n' +
 		page + '\n})()', {
@@ -150,7 +150,7 @@ async function applyWithNetwork(nextMode, readNetwork, disable = false) {
 			} },
 			E(tag, attrs) {
 				if (tag === 'button' && attrs.class.includes('button-reset'))
-					confirm = attrs.click;
+					confirmDisable = attrs.click;
 				return attrs;
 			},
 			ui: {
@@ -163,7 +163,7 @@ async function applyWithNetwork(nextMode, readNetwork, disable = false) {
 	app.refreshStatus = async () => {};
 	if (disable) {
 		app.handleDisableBridge();
-		confirm();
+		confirmDisable();
 		await new Promise(resolve => setImmediate(resolve));
 	} else {
 		await app.runMapApply({
