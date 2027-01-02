@@ -4985,12 +4985,32 @@ int nnp_pon_resolve_l2b_uplink(struct nnp_priv *priv, u16 pon_vid,
 
 	if (is_epon) {
 		/*
-		 * EPON hardware TX carries `epon_llid_idx` (`0..7`) in
-		 * `pon->default_data_gem`. LLID index 0 is valid and signaled
-		 * to Stage-5 via `SDT1_W3_PON_LLID0` (`*out_pon_llid0 = true`),
-		 * which requires `qid9 <= 0x0f` in `nnp_compile_sdt1_l2_fdb()`.
+		 * Scan configured flows for multicast-only VIDs (`rx_only`)
+		 * while preserving EPON default pass-through behavior when no
+		 * VID-specific flow matches. EPON hardware TX carries
+		 * `epon_llid_idx` (`0..7`) in `pon->default_data_gem`; LLID
+		 * index 0 is valid and signaled via `SDT1_W3_PON_LLID0`
+		 * (`*out_pon_llid0 = true`), requiring `qid9 <= 0x0f`.
 		 */
+		for (i = 0U; i < nflows; ++i) {
+			const struct zte_pon_flow *fl = &pon->uapi_flows[i];
+			u16 f_avid = fl->ani_vid & 0x0fffU;
+			u16 f_uvid = fl->uni_vid & 0x0fffU;
+
+			if (f_avid == 0U && f_uvid == 0U)
+				continue;
+			if (f_avid != pon_vid && f_uvid != pon_vid)
+				continue;
+			if (fl->multicast)
+				matched_mc = true;
+			else
+				matched_uc = true;
+		}
 		spin_unlock_irqrestore(&pon->lock, flags);
+		if (!matched_uc && matched_mc) {
+			*out_rx_only = true;
+			return 0;
+		}
 		if (gem_id > 7U || gem_id == 0xffffU)
 			return -EOPNOTSUPP;
 		qid9 = (u16)(((((u16)(tcont & 0x1fU)) << 4) |

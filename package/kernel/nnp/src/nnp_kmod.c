@@ -8209,6 +8209,7 @@ static void nnp_l2b_h_mcast_flush_locked(struct nnp_kmod_priv *vpriv)
 		memset(&spec, 0, sizeof(spec));
 		memcpy(spec.dmac, vpriv->l2b_h_mcast[i].dmac, 6U);
 		spec.vid12 = vpriv->l2b_h_mcast[i].pon_vid;
+		spec.is_mc2uc = true;
 		(void)nnp_drv_l2_fdb_del(vpriv->v2_drv, &spec);
 		memset(&vpriv->l2b_h_mcast[i], 0, sizeof(vpriv->l2b_h_mcast[i]));
 	}
@@ -8476,6 +8477,7 @@ static void nnp_l2b_h_igmp_work_fn(struct work_struct *work)
 				vpriv->l2b_h_mcast[slot].last_report_jiffies = jiffies;
 			}
 		} else if (match >= 0) {
+			spec.is_mc2uc = true;
 			(void)nnp_drv_l2_fdb_del(vpriv->v2_drv, &spec);
 			memset(&vpriv->l2b_h_mcast[match], 0,
 			       sizeof(vpriv->l2b_h_mcast[match]));
@@ -8562,9 +8564,14 @@ static bool nnp_kmod_sync_l2b_h_locked(struct nnp_kmod_priv *vpriv,
 			}
 		}
 
-		/* Require >= 1 LAN member and forbid mixed untagged+tagged cross-VID */
+		/*
+		 * Require >= 1 LAN member and forbid mixed untagged+tagged LAN
+		 * ports on the same `l2b_h` VLAN: a single SDT 1 PON FDB entry
+		 * cannot apply both `VLAN_OP_PUSH` (untagged ingress) and
+		 * `VLAN_OP_NONE` (tagged ingress) without double-tagging.
+		 */
 		if (lan_cnt == 0U ||
-		    (br_vid != pon_vid && untag_mask != 0ULL && tag_mask != 0ULL)) {
+		    (untag_mask != 0ULL && tag_mask != 0ULL)) {
 			vpriv->l2b_h_sync_new[i].active = false;
 			continue;
 		}
@@ -8799,6 +8806,8 @@ void nnp_kmod_sync_l2_bridge_ports_locked(struct nnp_kmod_priv *vpriv)
 					continue;
 				ci = (int)cand_cnt++;
 				vpriv->l2_sync_cands[ci].br_ifindex = br->ifindex;
+				vpriv->l2_sync_cands[ci].vlan_filtering =
+					br_vlan_enabled(br);
 			}
 			if (is_pon_vlan) {
 				u16 qid9 = 0U, gem_id = 0U;
@@ -9014,6 +9023,8 @@ void nnp_kmod_sync_l2_bridge_ports_locked(struct nnp_kmod_priv *vpriv)
 		u16 pvid, mvid = 0U, lvid = 0U;
 		bool is_subif;
 
+		if (vpriv->l2_sync_cands[i].vlan_filtering)
+			continue;
 		if (vpriv->l2_sync_cands[i].pon_uc_cnt > 1U ||
 		    vpriv->l2_sync_cands[i].pon_mc_cnt > 1U ||
 		    (vpriv->l2_sync_cands[i].pon_uc_cnt == 0U &&
@@ -9970,6 +9981,7 @@ rearm:
 			memset(&spec, 0, sizeof(spec));
 			memcpy(spec.dmac, vpriv->l2b_h_mcast[i].dmac, 6U);
 			spec.vid12 = vpriv->l2b_h_mcast[i].pon_vid;
+			spec.is_mc2uc = true;
 			(void)nnp_drv_l2_fdb_del(vpriv->v2_drv, &spec);
 			memset(&vpriv->l2b_h_mcast[i], 0,
 			       sizeof(vpriv->l2b_h_mcast[i]));
@@ -10781,7 +10793,7 @@ static int nnp_netdev_event(struct notifier_block *nb,
 	struct net_device *dev = netdev_notifier_info_to_dev(ptr);
 	u8 hw_port = 0U;
 	u16 subif_vid = 0U;
-	bool is_wired_lan, is_wifi_vap;
+	bool is_wired_lan, is_wifi_vap, is_pon_vlan;
 
 	if (!dev)
 		return NOTIFY_DONE;
@@ -10821,7 +10833,10 @@ static int nnp_netdev_event(struct notifier_block *nb,
 		      (nnp_wifi_resolve_netdev_vport(vpriv, dev, NULL, NULL,
 						     NULL) ||
 		       dev->ieee80211_ptr != NULL);
-	if (!is_wired_lan && !is_wifi_vap)
+	is_pon_vlan = !is_wired_lan && !is_wifi_vap &&
+		      nnp_is_pon_vlan_netdev(&vpriv->base, dev, &hw_port,
+					     &subif_vid);
+	if (!is_wired_lan && !is_wifi_vap && !is_pon_vlan)
 		return NOTIFY_DONE;
 
 	switch (event) {
@@ -10833,10 +10848,10 @@ static int nnp_netdev_event(struct notifier_block *nb,
 		if (!upper || !netif_is_bridge_master(upper))
 			break;
 		mutex_lock(&vpriv->base.datapath_lock);
-		if (is_wired_lan && !info->linking)
+		if ((is_wired_lan || is_pon_vlan) && !info->linking)
 			nnp_l2_fdb_flush_ifindex_locked(vpriv, dev->ifindex);
 		nnp_kmod_sync_l2_bridge_ports_locked(vpriv);
-		if (is_wired_lan && info->linking &&
+		if ((is_wired_lan || is_pon_vlan) && info->linking &&
 		    nnp_l2_bridge_find_locked(vpriv, upper->ifindex) >= 0)
 			replay_upper = true;
 		mutex_unlock(&vpriv->base.datapath_lock);
@@ -10856,6 +10871,11 @@ static int nnp_netdev_event(struct notifier_block *nb,
 								dev->ifindex);
 			else
 				nnp_l2_fdb_flush_port_locked(vpriv, hw_port);
+			mutex_unlock(&vpriv->base.datapath_lock);
+		} else if (is_pon_vlan) {
+			mutex_lock(&vpriv->base.datapath_lock);
+			nnp_l2_fdb_flush_ifindex_locked(vpriv, dev->ifindex);
+			nnp_kmod_sync_l2_bridge_ports_locked(vpriv);
 			mutex_unlock(&vpriv->base.datapath_lock);
 		}
 		break;
