@@ -736,15 +736,20 @@ static void test_sta_caps_btm_soft_steer_e2e(void)
 		zmeshd_state_free(st);
 	}
 
-	/* Check local hostapd ext_capab parser requires 3 full valid hex octets. */
+	/* Check local hostapd ext_capab parser follows IEEE 802.11-2020 §9.4.2.27. */
 	{
 		bool known = true;
 		assert(!zmeshd_local_hapd_parse_ext_capab_btm("", &known) && !known);
-		assert(!zmeshd_local_hapd_parse_ext_capab_btm("0000", &known) && !known);
+		assert(!zmeshd_local_hapd_parse_ext_capab_btm("0", &known) && !known);
+		assert(!zmeshd_local_hapd_parse_ext_capab_btm("04a", &known) && !known);
 		assert(!zmeshd_local_hapd_parse_ext_capab_btm("0000zz", &known) && !known);
 		assert(!zmeshd_local_hapd_parse_ext_capab_btm("00zz08", &known) && !known);
+		assert(!zmeshd_local_hapd_parse_ext_capab_btm("000008zz", &known) && !known);
+		assert(!zmeshd_local_hapd_parse_ext_capab_btm("04", &known) && known);
+		assert(!zmeshd_local_hapd_parse_ext_capab_btm("0000", &known) && known);
 		assert(!zmeshd_local_hapd_parse_ext_capab_btm("000000", &known) && known);
 		assert(zmeshd_local_hapd_parse_ext_capab_btm("000008", &known) && known);
+		assert(zmeshd_local_hapd_parse_ext_capab_btm("05004a0201400040002110", &known) && known);
 	}
 
 	for (ci = 0U; ci < sizeof(cases) / sizeof(cases[0]); ++ci) {

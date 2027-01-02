@@ -626,21 +626,31 @@ static bool parse_akm_is_ft(const char *val)
 
 bool zmeshd_local_hapd_parse_ext_capab_btm(const char *hex, bool *known_out)
 {
-	/* IEEE 802.11 Extended Capabilities octet 3 (0-indexed byte 2) bit 3 (0x08) = BSS Transition */
+	/* IEEE 802.11-2020 §9.4.2.27: a valid non-empty Extended Capabilities
+	 * element (1+ octets) may omit trailing zero octets; omitted bit 19
+	 * (0-indexed octet 2 bit 3) means BSS Transition is unsupported. */
 	char b2[3];
 	unsigned val;
-	size_t i;
+	size_t len, i;
 
 	if (known_out)
 		*known_out = false;
-	if (!hex || strlen(hex) < 6U)
+	if (!hex)
 		return false;
-	for (i = 0U; i < 6U; ++i) {
+	len = strlen(hex);
+	while (len > 0U && (hex[len - 1U] == ' ' || hex[len - 1U] == '\t' ||
+			    hex[len - 1U] == '\r' || hex[len - 1U] == '\n'))
+		--len;
+	if (len < 2U || (len & 1U) != 0U)
+		return false;
+	for (i = 0U; i < len; ++i) {
 		if (!isxdigit((unsigned char)hex[i]))
 			return false;
 	}
 	if (known_out)
 		*known_out = true;
+	if (len < 6U)
+		return false;
 	b2[0] = hex[4];
 	b2[1] = hex[5];
 	b2[2] = '\0';

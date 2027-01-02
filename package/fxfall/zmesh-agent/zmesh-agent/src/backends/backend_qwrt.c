@@ -4173,13 +4173,32 @@ zmesh_qwrt_parse_wlanconfig_sta(const char *text,
 	return count;
 }
 
-static bool qwrt_ext_capab_hex_btm(const char *hex)
+/* IEEE 802.11-2020 §9.4.2.27: a valid non-empty Extended Capabilities element
+ * (1+ octets) may omit trailing zero octets; omitted bit 19 (octet 2 bit 3)
+ * means 802.11v BSS Transition is explicitly unsupported. Missing, empty, odd,
+ * or non-hex strings remain unknown. */
+static bool qwrt_ext_capab_hex_btm(const char *hex, bool *known_out)
 {
 	char b2[3];
+	size_t len, i;
 
-	if (!hex || strlen(hex) < 6U)
+	if (known_out)
+		*known_out = false;
+	if (!hex)
 		return false;
-	if (!isxdigit((unsigned char)hex[4]) || !isxdigit((unsigned char)hex[5]))
+	len = strlen(hex);
+	while (len > 0U && (hex[len - 1U] == ' ' || hex[len - 1U] == '\t' ||
+			    hex[len - 1U] == '\r' || hex[len - 1U] == '\n'))
+		--len;
+	if (len < 2U || (len & 1U) != 0U)
+		return false;
+	for (i = 0U; i < len; ++i) {
+		if (!isxdigit((unsigned char)hex[i]))
+			return false;
+	}
+	if (known_out)
+		*known_out = true;
+	if (len < 6U)
 		return false;
 	b2[0] = hex[4];
 	b2[1] = hex[5];
@@ -4189,11 +4208,10 @@ static bool qwrt_ext_capab_hex_btm(const char *hex)
 
 /*
  * Merge capabilities from the hostapd STA dump into the wlanconfig rows:
- * `flags=` gives the station's Wi-Fi generation, `ext_capab=` octet 3 bit 3
- * gives 802.11v BSS Transition support. The STA_CAPS TLV has no "unknown"
- * bit: a non-zero caps row with BTM clear means "known unsupported". If an
- * associated STA has no ext_capab (no Element 127), keep wifi_gen/rrm_capable
- * and report BTM clear; only clear all caps when the hostapd query failed.
+ * `flags=` gives the station's Wi-Fi generation, `ext_capab=` gives 802.11v
+ * BSS Transition support and `btm_cap_known` (negotiated via ZMESH_STA_BTM_KNOWN),
+ * and `AKMSuiteSelector=` gives 802.11r FT association (`ZMESH_STA_FT`).
+ * Clear all capability flags when the hostapd query failed.
  */
 
 static ZMESH_NOINLINE void qwrt_hapd_attach_sta_caps(const struct zmesh_radio_ir *r,
@@ -4208,7 +4226,8 @@ static ZMESH_NOINLINE void qwrt_hapd_attach_sta_caps(const struct zmesh_radio_ir
 		return;
 	for (i = 0U; i < count; ++i) {
 		struct zmesh_sta_metric_ir *st = &stas[i];
-		bool has_ext = false, has_flags = false, btm = false;
+		bool has_ext = false, has_flags = false, btm_known = false;
+		bool btm = false, ft = false;
 		uint8_t gen = st->wifi_gen;
 		const char *p;
 
@@ -4216,7 +4235,9 @@ static ZMESH_NOINLINE void qwrt_hapd_attach_sta_caps(const struct zmesh_radio_ir
 		    !qwrt_path(ctrl_abs, sizeof(ctrl_abs), r->ctrl_dir)) {
 			st->wifi_gen = 0U;
 			st->rrm_capable = false;
+			st->btm_cap_known = false;
 			st->btm_capable = false;
+			st->ft_capable = false;
 			continue;
 		}
 		zmesh_format_mac(st->mac, mac_s);
@@ -4225,7 +4246,9 @@ static ZMESH_NOINLINE void qwrt_hapd_attach_sta_caps(const struct zmesh_radio_ir
 		if (!hapd_unix_request(ctrl_abs, r->ifname, cmd, reply, sizeof(reply))) {
 			st->wifi_gen = 0U;
 			st->rrm_capable = false;
+			st->btm_cap_known = false;
 			st->btm_capable = false;
+			st->ft_capable = false;
 			continue;
 		}
 		p = reply;
@@ -4239,7 +4262,9 @@ static ZMESH_NOINLINE void qwrt_hapd_attach_sta_caps(const struct zmesh_radio_ir
 			lbuf[cl] = '\0';
 			if (strncmp(lbuf, "ext_capab=", 10U) == 0) {
 				has_ext = true;
-				btm = qwrt_ext_capab_hex_btm(lbuf + 10U);
+				btm = qwrt_ext_capab_hex_btm(lbuf + 10U, &btm_known);
+			} else if (strncmp(lbuf, "AKMSuiteSelector=", 17U) == 0) {
+				ft = zmesh_qwrt_akm_is_ft(lbuf + 17U);
 			} else if (strncmp(lbuf, "flags=", 6U) == 0) {
 				if (strstr(lbuf, "[ASSOC]") != NULL ||
 				    strstr(lbuf, "[AUTHORIZED]") != NULL)
@@ -4259,15 +4284,22 @@ static ZMESH_NOINLINE void qwrt_hapd_attach_sta_caps(const struct zmesh_radio_ir
 		}
 		st->wifi_gen = (gen >= 4U && gen <= 7U) ? gen : 0U;
 		if (has_ext) {
+			st->btm_cap_known = btm_known;
 			st->btm_capable = btm;
+			st->ft_capable = ft;
 		} else if (has_flags) {
-			/* No Element 127 on an associated STA: known unsupported 11v
-			 * BTM, but retain wifi_gen and rrm_capable for telemetry. */
+			/* Associated STA without an ext_capab line: keep BTM unknown so
+			 * hostapd builds omitting ext_capab are not misclassified, while
+			 * retaining wifi_gen, rrm_capable and ft_capable for telemetry. */
+			st->btm_cap_known = false;
 			st->btm_capable = false;
+			st->ft_capable = ft;
 		} else {
 			st->wifi_gen = 0U;
 			st->rrm_capable = false;
+			st->btm_cap_known = false;
 			st->btm_capable = false;
+			st->ft_capable = false;
 		}
 	}
 }

@@ -1782,6 +1782,39 @@ static bool sta_octet_at(const char *it, unsigned which, unsigned *out)
 	return true;
 }
 
+/* IEEE 802.11-2020 §9.4.2.27: a valid non-empty Extended Capabilities array
+ * (1+ octets) may omit trailing zero octets; omitted bit 19 (octet 2 bit 3)
+ * means 802.11v BSS Transition is explicitly unsupported. Missing, empty, or
+ * malformed arrays remain unknown. */
+static bool sta_ext_capab_btm(const char *it, bool *known_out)
+{
+	const char *v;
+	unsigned i = 0U, oct2 = 0U;
+
+	if (known_out)
+		*known_out = false;
+	if (!it || *js_ws(it) != '[')
+		return false;
+	while ((v = js_next(&it, i == 0U, NULL, 0U)) != NULL) {
+		unsigned long value;
+		char *end;
+
+		if (!isdigit((unsigned char)*v) || (*v == '0' && isdigit((unsigned char)v[1])))
+			return false;
+		value = strtoul(v, &end, 10);
+		if (end != it || value > 255U)
+			return false;
+		if (i == 2U)
+			oct2 = (unsigned)value;
+		++i;
+	}
+	if (i == 0U || !it || *js_ws(it) != ']')
+		return false;
+	if (known_out)
+		*known_out = true;
+	return (i >= 3U) && ((oct2 & 8U) != 0U);
+}
+
 /* Only enrich the authorized iw rows of this BSS. The AP's PHY and the
  * instantaneous bitrate do not establish a client's association capabilities. */
 static void sta_client_caps(const char *json, struct zmesh_sta_metric_ir *stas, size_t n)
@@ -1795,7 +1828,7 @@ static void sta_client_caps(const char *json, struct zmesh_sta_metric_ir *stas, 
 	it = js_get(json, "clients");
 	for (; (row = js_next(&it, first, key, sizeof(key))) != NULL; first = false) {
 		const char *assoc, *auth;
-		unsigned rrm_b0 = 0U, ext_b2 = 0U;
+		unsigned rrm_b0 = 0U;
 		uint8_t mac[6];
 		size_t i;
 
@@ -1814,13 +1847,8 @@ static void sta_client_caps(const char *json, struct zmesh_sta_metric_ir *stas, 
 				   sta_true(js_get(row, "vht")) ? 5U :
 				   sta_true(js_get(row, "ht")) ? 4U : 0U;
 		stas[i].rrm_capable = sta_octet_at(js_get(row, "rrm"), 0U, &rrm_b0) && rrm_b0 != 0U;
-		if (sta_octet_at(js_get(row, "extended_capabilities"), 2U, &ext_b2)) {
-			stas[i].btm_cap_known = true;
-			stas[i].btm_capable = (ext_b2 & 8U) != 0U;
-		} else {
-			stas[i].btm_cap_known = false;
-			stas[i].btm_capable = false;
-		}
+		stas[i].btm_capable = sta_ext_capab_btm(js_get(row, "extended_capabilities"),
+							&stas[i].btm_cap_known);
 	}
 }
 

@@ -1421,6 +1421,150 @@ static void test_qwrt_roam_flush_deauth_and_kickmac(void)
 	printf("[PASS] T9: qwrt_roam_flush sends plain DEAUTHENTICATE + cfg80211tool kickmac\n");
 }
 
+struct qwrt_sta_dump_srv {
+	int          fd;
+	volatile int stop;
+	const char  *reply;
+};
+
+static void *qwrt_sta_dump_srv_thread(void *arg)
+{
+	struct qwrt_sta_dump_srv *s = (struct qwrt_sta_dump_srv *)arg;
+	char buf[256];
+
+	while (!s->stop) {
+		struct pollfd pfd = { .fd = s->fd, .events = POLLIN };
+		struct sockaddr_un peer;
+		socklen_t plen = (socklen_t)sizeof(peer);
+		ssize_t n;
+
+		if (poll(&pfd, 1, 50) <= 0)
+			continue;
+		n = recvfrom(s->fd, buf, sizeof(buf) - 1U, 0, (struct sockaddr *)&peer, &plen);
+		if (n <= 0)
+			continue;
+		buf[n] = '\0';
+		if (strncmp(buf, "STA ", 4U) == 0 && s->reply)
+			(void)sendto(s->fd, s->reply, strlen(s->reply), 0, (struct sockaddr *)&peer, plen);
+		else
+			(void)sendto(s->fd, "OK\n", 3U, 0, (struct sockaddr *)&peer, plen);
+	}
+	return NULL;
+}
+
+static __attribute__((noinline)) const struct zmesh_sta_metric_ir *
+find_sta_by_mac_last(const struct zmesh_sta_metric_ir *stas, size_t scnt, uint8_t last_byte)
+{
+	size_t i;
+
+	for (i = 0U; i < scnt; ++i) {
+		if (stas[i].mac[5] == last_byte)
+			return &stas[i];
+	}
+	return NULL;
+}
+
+static __attribute__((noinline)) void test_qwrt_hapd_sta_caps_ft_and_btm_known(void)
+{
+	static struct zmesh_radio_ir radios[ZMESH_MAX_RADIOS];
+	static struct zmesh_sta_metric_ir stas[16];
+	static const struct {
+		const char *label;
+		const char *reply;
+		uint8_t     want_gen;
+		bool        want_btm_known;
+		bool        want_btm;
+		bool        want_ft;
+	} cases[] = {
+		{ "FT-SAE + full ext_capab BTM=1",
+		  "aa:bb:cc:11:22:01\n"
+		  "flags=[AUTH][ASSOC][AUTHORIZED][WMM][MFP][HT][VHT][HE]\n"
+		  "AKMSuiteSelector=00-0f-ac-9\n"
+		  "ext_capab=05004a0201400040002110\n",
+		  6U, true, true, true },
+		{ "Wi-Fi 4 short 1-byte ext_capab=04",
+		  "aa:bb:cc:11:22:01\n"
+		  "flags=[AUTH][ASSOC][AUTHORIZED][WMM][HT]\n"
+		  "AKMSuiteSelector=00-0f-ac-2\n"
+		  "ext_capab=04\n",
+		  4U, true, false, false },
+		{ "FT-PSK + 3-byte BTM=0",
+		  "aa:bb:cc:11:22:01\n"
+		  "flags=[AUTH][ASSOC][AUTHORIZED][WMM][HT][VHT]\n"
+		  "AKMSuiteSelector=00-0f-ac-4\n"
+		  "ext_capab=000010\n",
+		  5U, true, false, true },
+		{ "missing ext_capab stays unknown",
+		  "aa:bb:cc:11:22:01\n"
+		  "flags=[AUTH][ASSOC][AUTHORIZED][HE]\n"
+		  "AKMSuiteSelector=00-0f-ac-9\n",
+		  6U, false, false, true },
+		{ "odd-length hex stays unknown",
+		  "aa:bb:cc:11:22:01\n"
+		  "flags=[AUTH][ASSOC][AUTHORIZED][HT]\n"
+		  "AKMSuiteSelector=00-0f-ac-2\n"
+		  "ext_capab=04a\n",
+		  4U, false, false, false },
+		{ "non-hex ext_capab stays unknown",
+		  "aa:bb:cc:11:22:01\n"
+		  "flags=[AUTH][ASSOC][AUTHORIZED][HT]\n"
+		  "AKMSuiteSelector=00-0f-ac-2\n"
+		  "ext_capab=00zz08\n",
+		  4U, false, false, false },
+	};
+	const struct zmesh_agent_backend_ops *ops = zmesh_agent_backend_qwrt_qcom_ops();
+	char sock_dir[256], sock_path[280];
+	struct sockaddr_un su;
+	struct qwrt_sta_dump_srv srv;
+	pthread_t th;
+	size_t rcnt = 0U, scnt = 0U, i;
+
+	assert(ops->probe_radios(radios, ZMESH_MAX_RADIOS, &rcnt, NULL, 0U, NULL, 0U) == ZMESH_OK && rcnt > 0U);
+	(void)snprintf(sock_dir, sizeof(sock_dir), "%s/var/run/hostapd-wifi0", g_root);
+	(void)mkdir(sock_dir, 0755);
+	(void)snprintf(sock_path, sizeof(sock_path), "%s/ath0", sock_dir);
+	(void)unlink(sock_path);
+
+	memset(&srv, 0, sizeof(srv));
+	srv.fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+	assert(srv.fd >= 0);
+	memset(&su, 0, sizeof(su));
+	su.sun_family = AF_UNIX;
+	assert((size_t)snprintf(su.sun_path, sizeof(su.sun_path), "%s", sock_path) < sizeof(su.sun_path));
+	assert(bind(srv.fd, (struct sockaddr *)&su, (socklen_t)sizeof(su)) == 0);
+	assert(pthread_create(&th, NULL, qwrt_sta_dump_srv_thread, &srv) == 0);
+
+	for (i = 0U; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+		const struct zmesh_sta_metric_ir *st;
+
+		srv.reply = cases[i].reply;
+		assert(ops->collect_stas(stas, 16U, &scnt) == ZMESH_OK);
+		st = find_sta_by_mac_last(stas, scnt, 0x01U);
+		assert(st != NULL);
+		assert(st->wifi_gen == cases[i].want_gen);
+		assert(st->btm_cap_known == cases[i].want_btm_known);
+		assert(st->btm_capable == cases[i].want_btm);
+		assert(st->ft_capable == cases[i].want_ft);
+	}
+
+	srv.stop = 1;
+	pthread_join(th, NULL);
+	close(srv.fd);
+	(void)unlink(sock_path);
+
+	/* Missing/failed hostapd socket clears all capabilities. */
+	{
+		const struct zmesh_sta_metric_ir *st;
+
+		assert(ops->collect_stas(stas, 16U, &scnt) == ZMESH_OK);
+		st = find_sta_by_mac_last(stas, scnt, 0x01U);
+		assert(st != NULL);
+		assert(st->wifi_gen == 0U && !st->rrm_capable &&
+		       !st->btm_cap_known && !st->btm_capable && !st->ft_capable);
+	}
+	printf("[PASS] T10: QWRT hostapd STA_CAPS FT AKM & short/full/invalid ext_capab verified\n");
+}
+
 int main(void)
 {
 	char cleanup_cmd[224];
@@ -1448,6 +1592,7 @@ int main(void)
 	test_m2_5g_resume(331U, false, false, true);
 	test_radio_cfg_unnamed_vap();
 	test_qwrt_roam_flush_deauth_and_kickmac();
+	test_qwrt_hapd_sta_caps_ft_and_btm_known();
 
 	/* Clean temporary twin root */
 	(void)snprintf(cleanup_cmd, sizeof(cleanup_cmd), "rm -rf \"%s\"", g_root);
