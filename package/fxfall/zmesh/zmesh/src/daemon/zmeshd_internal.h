@@ -47,6 +47,8 @@ extern bool zmesh_1905_parse_sta_link_metrics(const uint8_t *val, size_t len,
 #define ZMESH_TOPO_QUERY_INTERVAL_MS 30000ULL
 #define ZMESH_NODE_TIMEOUT_MS        60000ULL
 #define ZMESH_TICK_INTERVAL_MS       500ULL
+#define ZMESH_LOCAL_APPLY_TIMEOUT_MS 120000ULL
+#define ZMESH_LOCAL_APPLY_GRACE_MS   5000ULL
 #define ZMESH_MAX_REMOTE_CLIENTS     64U
 #define ZMESH_REASM_SLOTS            8U
 #define ZMESH_REASM_BUF_SZ           16384U
@@ -323,6 +325,14 @@ struct zmeshd_state {
 	/* Enterprise AC v3.1 store, 6-domain reconciler scratch & off-stack poll buffers */
 	struct zmesh_mgmt_ctx             *mgmt;
 	struct zmesh_node_plan             ac_plan_scratch;
+	/* Never retain pointers into the reloadable store or shared plan scratch. */
+	struct {
+		pid_t    pid;
+		pid_t    term_target; /* Set after TERM, negative for the private process group. */
+		uint64_t deadline_ms;
+		uint32_t hashes[ZMESH_DOM_COUNT];
+		bool     force;
+	} local_apply;
 	struct zmesh_action_ir             ac_act_scratch;
 	struct zmesh_ext_ac_vap_plan_msg   ac_vap_msg_scratch;
 	struct zmesh_ext_ac_port_vlan_msg  ac_pv_msg_scratch;
@@ -347,6 +357,7 @@ struct zmeshd_state {
 					 const struct zmesh_node_plan *plan,
 					 void *user_ctx);
 	void                      *reconcile_exec_ctx;
+	pid_t (*start_local_apply)(const char *plan_path);
 };
 
 /* An older backend may have no live state bit. A reported down radio
