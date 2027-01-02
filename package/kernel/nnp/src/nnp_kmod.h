@@ -699,6 +699,7 @@ struct nnp_kmod_priv {
 		bool has_stat;
 		bool ext_learned;
 		bool pon_uplink;
+		bool pon_llid0;
 		u8   flush_failures;
 		u8   vlan_op;
 		u8   dmac[6];

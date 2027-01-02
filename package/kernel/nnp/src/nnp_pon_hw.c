@@ -4936,7 +4936,8 @@ int nnp_pon_resolve_offload_uplink(struct nnp_priv *priv, u16 outer_tci,
 
 int nnp_pon_resolve_l2b_uplink(struct nnp_priv *priv, u16 pon_vid,
 			       u16 *out_qid9, u16 *out_gem_id,
-			       u8 *out_pcp, bool *out_rx_only)
+			       u8 *out_pcp, bool *out_rx_only,
+			       bool *out_pon_llid0)
 {
 	struct nnp_pon_ctx *pon;
 	u16 gem_id, tcont, qid, qid9, nflows, i, g;
@@ -4947,7 +4948,8 @@ int nnp_pon_resolve_l2b_uplink(struct nnp_priv *priv, u16 pon_vid,
 	unsigned long flags;
 
 	if (!priv || !out_qid9 || !out_gem_id || !out_pcp || !out_rx_only ||
-	    !priv->has_pon_port || pon_vid == 0U || pon_vid >= 4095U)
+	    !out_pon_llid0 || !priv->has_pon_port || pon_vid == 0U ||
+	    pon_vid >= 4095U)
 		return -EINVAL;
 	pon = READ_ONCE(priv->pon);
 	if (!pon)
@@ -4957,6 +4959,7 @@ int nnp_pon_resolve_l2b_uplink(struct nnp_priv *priv, u16 pon_vid,
 	*out_gem_id = 0U;
 	*out_pcp = 0U;
 	*out_rx_only = false;
+	*out_pon_llid0 = false;
 
 	spin_lock_irqsave(&pon->lock, flags);
 	is_epon = nnp_pon_mode_is_epon(pon->pon_mode);
@@ -4982,19 +4985,23 @@ int nnp_pon_resolve_l2b_uplink(struct nnp_priv *priv, u16 pon_vid,
 
 	if (is_epon) {
 		/*
-		 * EPON hardware TX uses `epon_llid_idx` (`pon->default_data_gem`).
-		 * When `llid == 0`, Stage-5 `s5_pon_tx` treats `r25 == 0` as the
-		 * GPON default GEM sentinel (`0x0401`); gracefully fall back to the
-		 * CPU software bridge without touching Stage-5 microcode WCET.
+		 * EPON hardware TX carries `epon_llid_idx` (`0..7`) in
+		 * `pon->default_data_gem`. LLID index 0 is valid and signaled
+		 * to Stage-5 via `SDT1_W3_PON_LLID0` (`*out_pon_llid0 = true`),
+		 * which requires `qid9 <= 0x0f` in `nnp_compile_sdt1_l2_fdb()`.
 		 */
 		spin_unlock_irqrestore(&pon->lock, flags);
-		if (gem_id == 0U || gem_id == 0xffffU)
+		if (gem_id > 7U || gem_id == 0xffffU)
+			return -EOPNOTSUPP;
+		qid9 = (u16)(((((u16)(tcont & 0x1fU)) << 4) |
+			      (qid & 0x0fU)) & 0x1ffU);
+		if (gem_id == 0U && qid9 > 0x0fU)
 			return -EOPNOTSUPP;
 		*out_gem_id = gem_id;
-		*out_qid9 = (u16)(((((u16)(tcont & 0x1fU)) << 4) |
-				   (qid & 0x0fU)) & 0x1ffU);
+		*out_qid9 = qid9;
 		*out_pcp = 0U;
 		*out_rx_only = false;
+		*out_pon_llid0 = (gem_id == 0U);
 		return 0;
 	}
 

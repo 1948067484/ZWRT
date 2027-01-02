@@ -8738,7 +8738,7 @@ void nnp_kmod_sync_l2_bridge_ports_locked(struct nnp_kmod_priv *vpriv)
 			if (is_pon_vlan) {
 				u16 pvid = 0U, qid9 = 0U, gem_id = 0U;
 				u8 pcp = 0U;
-				bool rx_only = false;
+				bool rx_only = false, pon_llid0 = false;
 				int prc;
 
 				/* `l2b_h`: `pon.<vid>` inside Slot 0 `br-lan` (`vlan_filtering=1`) */
@@ -8748,7 +8748,7 @@ void nnp_kmod_sync_l2_bridge_ports_locked(struct nnp_kmod_priv *vpriv)
 				    l2b_h_cnt < NNP_L2B_H_MAX_VLANS) {
 					prc = nnp_pon_resolve_l2b_uplink(
 						priv, svid, &qid9, &gem_id,
-						&pcp, &rx_only);
+						&pcp, &rx_only, &pon_llid0);
 					if (prc != -EOPNOTSUPP) {
 						vpriv->l2b_h_sync_new[l2b_h_cnt].active = true;
 						vpriv->l2b_h_sync_new[l2b_h_cnt].rx_only =
@@ -8803,13 +8803,13 @@ void nnp_kmod_sync_l2_bridge_ports_locked(struct nnp_kmod_priv *vpriv)
 			if (is_pon_vlan) {
 				u16 qid9 = 0U, gem_id = 0U;
 				u8 pcp = 0U;
-				bool rx_only = false;
+				bool rx_only = false, pon_llid0 = false;
 				int prc = nnp_pon_resolve_l2b_uplink(
 					priv, svid, &qid9, &gem_id,
-					&pcp, &rx_only);
+					&pcp, &rx_only, &pon_llid0);
 
 				if (prc == -EOPNOTSUPP) {
-					/* Unsupported PON VLAN rewrite or EPON llid==0: keep on CPU */
+					/* Unsupported PON VLAN rewrite or invalid EPON LLID: keep on CPU */
 					vpriv->l2_sync_cands[ci].pon_uc_cnt = 255U;
 				} else if (prc == 0 && rx_only) {
 					if (vpriv->l2_sync_cands[ci].pon_mc_cnt < 255U)
@@ -9472,6 +9472,7 @@ static void nnp_l2_fdb_apply_one_locked(struct nnp_kmod_priv *vpriv,
 	u16 want_pon_gem = 0U;
 	u16 want_pon_qid9 = 0U;
 	bool want_pon_uplink = false;
+	bool want_pon_llid0 = false;
 	unsigned int i;
 	int rc;
 
@@ -9513,7 +9514,9 @@ static void nnp_l2_fdb_apply_one_locked(struct nnp_kmod_priv *vpriv,
 						    &vpriv->base, pvid,
 						    &want_pon_qid9,
 						    &want_pon_gem, &pcp,
-						    &rx_only) != 0 || rx_only)
+						    &rx_only,
+						    &want_pon_llid0) != 0 ||
+					    rx_only)
 						return;
 					want_pon_uplink = true;
 					if (!vpriv->l2_bridges[bslot].subif_only) {
@@ -9570,7 +9573,9 @@ static void nnp_l2_fdb_apply_one_locked(struct nnp_kmod_priv *vpriv,
 							    &vpriv->base, pvid,
 							    &want_pon_qid9,
 							    &want_pon_gem, &pcp,
-							    &rx_only) != 0 || rx_only)
+							    &rx_only,
+							    &want_pon_llid0) != 0 ||
+						    rx_only)
 							return;
 						want_pon_uplink = true;
 						if (vpriv->l2b_h_vlans[hi].untagged_lan_hp_mask != 0ULL) {
@@ -9693,6 +9698,7 @@ static void nnp_l2_fdb_apply_one_locked(struct nnp_kmod_priv *vpriv,
 	spec.static_pin = false;
 	spec.push_comp_0703 = ev->push_comp_0703;
 	spec.pon_uplink = want_pon_uplink;
+	spec.pon_llid0 = want_pon_llid0;
 	spec.pon_gem_id16 = want_pon_gem;
 	spec.pon_qid9 = want_pon_qid9;
 
@@ -9750,6 +9756,7 @@ static void nnp_l2_fdb_apply_one_locked(struct nnp_kmod_priv *vpriv,
 			vpriv->l2_fdb_shadow[slot].ifindex = ev->ifindex;
 			vpriv->l2_fdb_shadow[slot].br_ifindex = ev->br_ifindex;
 			vpriv->l2_fdb_shadow[slot].pon_uplink = spec.pon_uplink;
+			vpriv->l2_fdb_shadow[slot].pon_llid0 = spec.pon_llid0;
 			vpriv->l2_fdb_shadow[slot].vlan_op = spec.vlan_op;
 			vpriv->l2_fdb_shadow[slot].egress_tci16 = spec.egress_tci;
 			vpriv->l2_fdb_shadow[slot].pon_gem_id16 = spec.pon_gem_id16;
