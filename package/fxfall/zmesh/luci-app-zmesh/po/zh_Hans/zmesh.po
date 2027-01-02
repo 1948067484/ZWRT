@@ -2755,8 +2755,11 @@ msgstr "802.1Q Trunk 干道"
 msgid "AC Management VLAN ID"
 msgstr "AC 管理 VLAN ID"
 
-msgid "AC device policy saved and queued for 6-domain reconciliation."
-msgstr "设备 AC 策略已保存并排入六域对账队列。"
+msgid "AC device policy saved. Sync requested."
+msgstr "设备 AC 策略已保存，已请求同步。"
+
+msgid "AC device policy saved. Sync request unconfirmed."
+msgstr "设备 AC 策略已保存，未确认同步。"
 
 msgid "AC security & access guard policy saved."
 msgstr "AC 无线安全与准入策略已保存。"
@@ -2779,8 +2782,11 @@ msgstr "AP 上行总限速 (kbps，0=不限速)"
 msgid "AP group deleted."
 msgstr "AP 策略组已删除。"
 
-msgid "AP group policy saved and reconciled."
-msgstr "AP 策略组已保存并触发对账。"
+msgid "AP group policy saved. Sync requested."
+msgstr "AP 策略组已保存，已请求同步。"
+
+msgid "AP group policy saved. Sync request unconfirmed."
+msgstr "AP 策略组已保存，未确认同步。"
 
 msgid "APs"
 msgstr "关联 AP"
@@ -3067,8 +3073,11 @@ msgstr "白名单（仅允许列表内 MAC 接入）"
 msgid "Whitelist (Allow)"
 msgstr "白名单放行"
 
-msgid "Wireless network profile saved and reconciled."
-msgstr "无线网络模板已保存并完成对账。"
+msgid "Wireless network profile saved. Sync requested."
+msgstr "无线网络模板已保存，已请求同步。"
+
+msgid "Wireless network profile saved. Sync request unconfirmed."
+msgstr "无线网络模板已保存，未确认同步。"
 
 msgid "Wireless profile deleted."
 msgstr "无线网络模板已删除。"
@@ -3374,3 +3383,231 @@ msgstr "重置房间缩放"
 
 msgid "Zoom in rooms (keep device size)"
 msgstr "放大房间（保持设备大小不变）"
+
+
+msgid "3D View Controls"
+msgstr "3D 视角控制"
+
+msgid "Rotate 3D view left 45 degrees"
+msgstr "3D 视角向左旋转 45°"
+
+msgid "Rotate 3D view right 45 degrees"
+msgstr "3D 视角向右旋转 45°"
+
+msgid "Tilt 3D view more overhead"
+msgstr "抬高 3D 俯视角（更接近上帝视角）"
+
+msgid "Tilt 3D view lower for stronger depth"
+msgstr "降低 3D 俯视角（增强立体层次）"
+
+msgid "Zoom in 3D view"
+msgstr "放大 3D 视图"
+
+msgid "Zoom out 3D view"
+msgstr "缩小 3D 视图"
+
+msgid "Reset 3D view to default isometric angle"
+msgstr "复位到默认等距视角"
+
+msgid "Rotate 3D view left 15 degrees"
+msgstr "3D 视角向左旋转 15°"
+
+msgid "Rotate 3D view right 15 degrees"
+msgstr "3D 视角向右旋转 15°"
+
+msgid "Pan 3D view left"
+msgstr "向左平移 3D 视角"
+
+msgid "Pan 3D view right"
+msgstr "向右平移 3D 视角"
+
+msgid "Pan 3D view up"
+msgstr "向上平移 3D 视角"
+
+msgid "Pan 3D view down"
+msgstr "向下平移 3D 视角"
+
+msgid "Top"
+msgstr "俯视"
+
+msgid "Iso"
+msgstr "等距"
+
+msgid "Low"
+msgstr "低角"
+
+msgid "Top-down view preset"
+msgstr "俯视视角预设"
+
+msgid "Isometric view preset"
+msgstr "等距视角预设"
+
+msgid "Low-angle view preset"
+msgstr "低角度视角预设"
+
+msgid "Room zoom"
+msgstr "房间缩放"
+
+msgid "3D view"
+msgstr "3D 视角"
+
+msgid "3D view angles and zoom"
+msgstr "3D 视角角度与缩放"
+
+msgid "Unable to save 3D view preference."
+msgstr "无法保存 3D 视角设置。"
+
+msgid "Expand or collapse 3D view height"
+msgstr "展开或收起 3D 视图高度"
+msgid "1-Bedroom Loft"
+msgstr "一居小跃层"
+
+msgid "Compact loft · split level"
+msgstr "紧凑跃层 · 上下分层"
+
+msgid "2-Bedroom South-North"
+msgstr "南北通透两居"
+
+msgid "Cross-ventilated · 2 halls"
+msgstr "南北对流 · 两厅"
+
+msgid "2-Bedroom Corner"
+msgstr "边户两居"
+
+msgid "Corner balcony · 2 beds"
+msgstr "转角阳台 · 两卧"
+
+msgid "3-Bedroom 2-Bath"
+msgstr "三室两厅两卫"
+
+msgid "Master suite · 2 halls"
+msgstr "主卧套间 · 两厅"
+
+msgid "Compact 3-Bedroom"
+msgstr "紧凑三居"
+
+msgid "Efficient 3 beds · 1 bath"
+msgstr "高效三卧 · 一卫"
+
+msgid "4-Bedroom 3-Bath"
+msgstr "四室两厅三卫"
+
+msgid "Dual balconies · 3 baths"
+msgstr "双阳台 · 三卫"
+
+msgid "5-Bedroom Large Flat"
+msgstr "五居大平层"
+
+msgid "Grand living room · 3 baths"
+msgstr "宽敞客厅 · 三卫"
+
+msgid "Rural Three-Bay House"
+msgstr "农村三开间正房"
+
+msgid "Central hall · front yard"
+msgstr "堂屋 · 前院"
+
+msgid "Rural Two-Courtyard House"
+msgstr "农村前后两进院"
+
+msgid "Front & rear yards"
+msgstr "前院 · 后院"
+
+msgid "Rural L-Shaped Courtyard"
+msgstr "农村 L 形院落"
+
+msgid "Main house · east wing"
+msgstr "正房 · 东厢房"
+
+msgid "Rural Three-Wing Courtyard"
+msgstr "农村三合院"
+
+msgid "Main & side wings · central yard"
+msgstr "正房与厢房 · 院心"
+
+msgid "Two-Story Self-Built House"
+msgstr "二层自建房"
+
+msgid "Two levels · yard & terrace"
+msgstr "两层 · 院落与露台"
+
+msgid "Three-Story Self-Built House"
+msgstr "三层自建房"
+
+msgid "Three levels · roof terrace"
+msgstr "三层 · 屋顶露台"
+
+msgid "Front Shop & Rear Home"
+msgstr "前店后宅"
+
+msgid "Street shop · rear courtyard"
+msgstr "临街商铺 · 后院"
+
+msgid "Small Farmhouse Yard"
+msgstr "小农家院"
+
+msgid "2 beds · kitchen garden"
+msgstr "两卧 · 菜园"
+
+msgid "3-Bedroom Void Duplex"
+msgstr "挑空三居复式"
+
+msgid "Double-height living · 3 beds"
+msgstr "挑高客厅 · 三卧"
+
+msgid "4-Bedroom Duplex"
+msgstr "四居复式"
+
+msgid "Two levels · 2 baths"
+msgstr "上下两层 · 两卫"
+
+msgid "1-Bedroom Loft Duplex"
+msgstr "一居跃层"
+
+msgid "Open living · upper bedroom"
+msgstr "开放式客餐厅 · 上层卧室"
+
+msgid "Penthouse Duplex"
+msgstr "顶层复式"
+
+msgid "Two levels · roof terrace"
+msgstr "上下两层 · 屋顶露台"
+
+msgid "Townhouse"
+msgstr "联排别墅"
+
+msgid "Three levels · small yard"
+msgstr "三层 · 小院"
+
+msgid "Open Shop & Studio"
+msgstr "开放式商铺工作室"
+
+msgid "Open plan · storage"
+msgstr "开放格局 · 储物间"
+
+msgid "Apartment"
+msgstr "小区户型"
+
+msgid "Rural & Courtyard"
+msgstr "农村大院与院落"
+
+msgid "Special"
+msgstr "特殊形态"
+
+msgid "All categories"
+msgstr "全部分类"
+
+msgid "Search templates"
+msgstr "搜索户型"
+
+msgid "Sort by area"
+msgstr "按面积排序"
+
+msgid "Show more"
+msgstr "显示更多"
+
+msgid "Plot"
+msgstr "用地"
+
+msgid "Default"
+msgstr "默认"

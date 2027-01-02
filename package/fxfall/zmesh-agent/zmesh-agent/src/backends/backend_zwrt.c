@@ -1782,6 +1782,39 @@ static bool sta_octet_at(const char *it, unsigned which, unsigned *out)
 	return true;
 }
 
+/* IEEE 802.11-2020 §9.4.2.27: a valid non-empty Extended Capabilities array
+ * (1+ octets) may omit trailing zero octets; omitted bit 19 (octet 2 bit 3)
+ * means 802.11v BSS Transition is explicitly unsupported. Missing, empty, or
+ * malformed arrays remain unknown. */
+static bool sta_ext_capab_btm(const char *it, bool *known_out)
+{
+	const char *v;
+	unsigned i = 0U, oct2 = 0U;
+
+	if (known_out)
+		*known_out = false;
+	if (!it || *js_ws(it) != '[')
+		return false;
+	while ((v = js_next(&it, i == 0U, NULL, 0U)) != NULL) {
+		unsigned long value;
+		char *end;
+
+		if (!isdigit((unsigned char)*v) || (*v == '0' && isdigit((unsigned char)v[1])))
+			return false;
+		value = strtoul(v, &end, 10);
+		if (end != it || value > 255U)
+			return false;
+		if (i == 2U)
+			oct2 = (unsigned)value;
+		++i;
+	}
+	if (i == 0U || !it || *js_ws(it) != ']')
+		return false;
+	if (known_out)
+		*known_out = true;
+	return (i >= 3U) && ((oct2 & 8U) != 0U);
+}
+
 /* Only enrich the authorized iw rows of this BSS. The AP's PHY and the
  * instantaneous bitrate do not establish a client's association capabilities. */
 static void sta_client_caps(const char *json, struct zmesh_sta_metric_ir *stas, size_t n)
@@ -1795,7 +1828,7 @@ static void sta_client_caps(const char *json, struct zmesh_sta_metric_ir *stas, 
 	it = js_get(json, "clients");
 	for (; (row = js_next(&it, first, key, sizeof(key))) != NULL; first = false) {
 		const char *assoc, *auth;
-		unsigned rrm_b0 = 0U, ext_b2 = 0U;
+		unsigned rrm_b0 = 0U;
 		uint8_t mac[6];
 		size_t i;
 
@@ -1814,13 +1847,8 @@ static void sta_client_caps(const char *json, struct zmesh_sta_metric_ir *stas, 
 				   sta_true(js_get(row, "vht")) ? 5U :
 				   sta_true(js_get(row, "ht")) ? 4U : 0U;
 		stas[i].rrm_capable = sta_octet_at(js_get(row, "rrm"), 0U, &rrm_b0) && rrm_b0 != 0U;
-		if (sta_octet_at(js_get(row, "extended_capabilities"), 2U, &ext_b2)) {
-			stas[i].btm_cap_known = true;
-			stas[i].btm_capable = (ext_b2 & 8U) != 0U;
-		} else {
-			stas[i].btm_cap_known = false;
-			stas[i].btm_capable = false;
-		}
+		stas[i].btm_capable = sta_ext_capab_btm(js_get(row, "extended_capabilities"),
+							&stas[i].btm_cap_known);
 	}
 }
 
@@ -3626,101 +3654,194 @@ static bool zwrt_port_in_list(const char *list, const char *ifname)
 		tok = p;
 		while (*p && *p != ' ' && *p != '\t' && *p != ',')
 			++p;
-		tlen = (size_t)(p - tok);
+		/* zte-iptv-ctl accepts bridge port suffixes such as lan2:u*. */
+		tlen = strcspn(tok, " \t,:");
 		if (tlen == nlen && memcmp(tok, ifname, nlen) == 0)
 			return true;
 	}
 	return false;
 }
 
-static __attribute__((noinline)) void zwrt_iptv_read_state(bool *enabled_out,
-							   bool *hybrid_out,
-							   char *ports_out,
-							   size_t ports_sz)
+struct zwrt_iptv_state {
+	bool enabled, hybrid, cleanup, wan_only;
+	char ports[ZMESH_MAX_PORTS * 16U];
+	char pulled[ZMESH_MAX_PORTS * 16U];
+};
+
+/* WAN-only returns the LAN ports but can retain the previous selection.
+ * A port still recorded as pulled remains reserved until restoration. */
+static bool zwrt_iptv_owns(const struct zwrt_iptv_state *s, const char *port)
 {
-	char path[256], line[256], key[48], val[128];
-	bool in_main = false;
-	size_t plen = 0U;
+	return zwrt_port_in_list(s->pulled, port) ||
+	       (s->enabled && !s->wan_only && zwrt_port_in_list(s->ports, port));
+}
+
+/* Before a restore finishes both packages can name the same port. Keep
+ * one copy of the physical name, excluding IPTV VLAN subinterfaces. */
+static bool zwrt_iptv_track_ports(struct zwrt_iptv_state *s, char *value)
+{
+	char *next, *port;
+
+	for (port = strtok_r(value, " \t,", &next); port; port = strtok_r(NULL, " \t,", &next)) {
+		size_t used = strlen(s->pulled), left = sizeof(s->pulled) - used;
+		int w;
+
+		port[strcspn(port, ":")] = '\0';
+		if (!*port || strchr(port, '.') || zwrt_port_in_list(s->pulled, port))
+			continue;
+		w = snprintf(s->pulled + used, left, "%s%s", used ? " " : "", port);
+		if (w < 0 || (size_t)w >= left)
+			return false;
+	}
+	return true;
+}
+
+/* A missing optional IPTV package is normal on Lite. Stream the complete
+ * network export so an unrelated large configuration cannot hide ports. */
+static __attribute__((noinline)) bool
+zwrt_iptv_read_package(struct zwrt_iptv_state *s, bool network)
+{
+	char path[256], *line = NULL;
+	bool in_scope = false, overflow = false, ok = true;
+	size_t cap = 0U;
+	pid_t pid = -1;
 	FILE *fp;
 
-	if (enabled_out)
-		*enabled_out = false;
-	if (hybrid_out)
-		*hybrid_out = false;
-	if (ports_out && ports_sz > 0U)
-		ports_out[0] = '\0';
+	build_path(path, sizeof(path), network ? "/etc/config/network" : "/etc/config/zte_iptv");
+	if (!network && access(path, F_OK) != 0)
+		return errno == ENOENT;
+	if (no_commands()) {
+		fp = fopen(path, "r");
+	} else {
+		char *argv[] = { "uci", "-q", "export", network ? "network" : "zte_iptv", NULL };
+		int fd = spawn_reader(argv, &pid);
 
-	build_path(path, sizeof(path), "/etc/config/zte_iptv");
-	fp = fopen(path, "r");
-	if (!fp)
-		return;
-	while (fgets(line, sizeof(line), fp)) {
-		char *p = line;
-
-		while (*p == ' ' || *p == '\t')
-			++p;
-		if (*p == '\0' || *p == '\n' || *p == '#')
-			continue;
-		if (strncmp(p, "config ", 7U) == 0) {
-			size_t ki = 0U, vi = 0U;
-			char q = '\0';
-
-			p += 7;
-			while (*p == ' ' || *p == '\t')
-				++p;
-			while (*p && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r' &&
-			       ki + 1U < sizeof(key))
-				key[ki++] = *p++;
-			key[ki] = '\0';
-			while (*p == ' ' || *p == '\t')
-				++p;
-			if (*p == '\'' || *p == '"')
-				q = *p++;
-			while (*p && *p != '\n' && *p != '\r' &&
-			       (q ? (*p != q) : (*p != ' ' && *p != '\t' && *p != '#')) &&
-			       vi + 1U < sizeof(val))
-				val[vi++] = *p++;
-			val[vi] = '\0';
-			in_main = (strcmp(key, "iptv") == 0 && strcmp(val, "main") == 0);
-			continue;
-		}
-		if (!in_main)
-			continue;
-		if (strncmp(p, "option ", 7U) != 0 && strncmp(p, "list ", 5U) != 0)
-			continue;
-		p = (p[0] == 'o') ? (p + 7) : (p + 5);
-		while (*p == ' ' || *p == '\t')
-			++p;
-		{
-			size_t ki = 0U, vi = 0U;
-			char q = '\0';
-
-			while (*p && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r' &&
-			       ki + 1U < sizeof(key))
-				key[ki++] = *p++;
-			key[ki] = '\0';
-			while (*p == ' ' || *p == '\t')
-				++p;
-			if (*p == '\'' || *p == '"')
-				q = *p++;
-			while (*p && *p != '\n' && *p != '\r' &&
-			       (q ? (*p != q) : (*p != ' ' && *p != '\t' && *p != '#')) &&
-			       vi + 1U < sizeof(val))
-				val[vi++] = *p++;
-			val[vi] = '\0';
-		}
-		if (strcmp(key, "enabled") == 0 && enabled_out) {
-			*enabled_out = zwrt_uci_bool_true(val);
-		} else if (strcmp(key, "mode") == 0 && hybrid_out) {
-			*hybrid_out = (strcmp(val, "ipoe_bridge_hybrid") == 0);
-		} else if (strcmp(key, "lan_ports") == 0 && ports_out && ports_sz > 0U && val[0]) {
-			int w = snprintf(ports_out + plen, ports_sz - plen,
-					 "%s%s", plen ? " " : "", val);
-			if (w > 0 && (size_t)w < ports_sz - plen)
-				plen += (size_t)w;
+		if (fd < 0)
+			return false;
+		fp = fdopen(fd, "r");
+		if (!fp) {
+			close(fd);
+			(void)reap_exit(pid);
+			return false;
 		}
 	}
-	fclose(fp);
+	if (!fp)
+		return false;
+	while (getline(&line, &cap, fp) >= 0) {
+		const char *ws = " \t\r\n";
+		char *save, *op = strtok_r(line, ws, &save);
+		char *key, *val;
+
+		if (!op || op[0] == '#')
+			continue;
+		key = strtok_r(NULL, ws, &save);
+		if (!key)
+			continue;
+		strip_quotes(key);
+		if (!strcmp(op, "config")) {
+			val = strtok_r(NULL, ws, &save);
+			strip_quotes(val);
+			in_scope = val && !strcmp(key, network ? "device" : "iptv") &&
+				   !strcmp(val, network ? "zte_iptv_br" : "main");
+			continue;
+		}
+		if (!in_scope || (strcmp(op, "option") && strcmp(op, "list")))
+			continue;
+		if (network) {
+			if (strcmp(key, "ports"))
+				continue;
+		} else if (strcmp(key, "enabled") && strcmp(key, "mode") && strcmp(key, "lan_ports") &&
+			   strcmp(key, "_pulled_ports") && strcmp(key, "_hybrid_links") &&
+			   strcmp(key, "_hybrid_brstate_saved") && strcmp(key, "_hybrid_force_saved"))
+			continue;
+		if (!save) {
+			ok = false;
+			break;
+		}
+		val = save + strspn(save, ws);
+		if (*val == '\'' || *val == '"') {
+			char *end = strchr(val + 1, *val);
+
+			if (!end) {
+				ok = false;
+				break;
+			}
+			*end = '\0';
+			++val;
+		} else {
+			val[strcspn(val, " \t\r\n#")] = '\0';
+			if (!*val) {
+				ok = false;
+				break;
+			}
+		}
+		if (!strcmp(key, "enabled"))
+			s->enabled = zwrt_uci_bool_true(val);
+		else if (!strcmp(key, "mode")) {
+			s->hybrid = !strcmp(val, "ipoe_bridge_hybrid");
+			s->wan_only = !strcmp(val, "ipoe_wan_only");
+		} else if (network || !strcmp(key, "_pulled_ports")) {
+			if (!zwrt_iptv_track_ports(s, val)) {
+				ok = false;
+				break;
+			}
+		} else if (!strcmp(key, "lan_ports")) {
+			size_t plen = strlen(s->ports), left = sizeof(s->ports) - plen;
+			int w;
+
+			if (!*val)
+				continue;
+			w = snprintf(s->ports + plen, left, "%s%s", plen ? " " : "", val);
+			if (w < 0 || (size_t)w >= left)
+				overflow = true;
+		} else if (!strcmp(key, "_hybrid_links") ? *val != '\0' : zwrt_uci_bool_true(val)) {
+			/* hybrid_cleanup_runtime() still restores br-lan after disable. */
+			s->cleanup = true;
+		}
+	}
+	free(line);
+	ok = ok && feof(fp) && !ferror(fp) && !(overflow && s->enabled && !s->wan_only);
+	ok = fclose(fp) == 0 && ok;
+	if (pid > 0 && reap_exit(pid) != 0)
+		return false;
+	return ok;
+}
+
+static bool zwrt_iptv_read_state(struct zwrt_iptv_state *s)
+{
+	/* zte-iptv-ctl commits zte_iptv before network. After an interruption
+	 * the bridge can still own a port even when _pulled_ports is gone. */
+	memset(s, 0, sizeof(*s));
+	return zwrt_iptv_read_package(s, false) && zwrt_iptv_read_package(s, true);
+}
+
+static __attribute__((noinline)) zmesh_err_t
+zwrt_check_iptv(struct zwrt_iptv_state *s, const char *uplink, char *log_buf, size_t log_sz)
+{
+	struct zwrt_iptv_state tmp;
+	const char *why;
+
+	if (!s)
+		s = &tmp;
+	if (!zwrt_iptv_read_state(s)) {
+		if (log_buf && log_sz)
+			(void)snprintf(log_buf, log_sz, "zwrt: cannot read zte_iptv ownership");
+		return ZMESH_ERR_IO;
+	}
+	if (!strcmp(g_bridge, "br-lan") && (s->cleanup || (s->enabled && s->hybrid))) {
+		why = "zte_iptv ipoe_bridge_hybrid owns br-lan";
+	} else if (zwrt_iptv_owns(s, uplink) ||
+		   (!strcmp(uplink, "pon") && zwrt_iptv_owns(s, "fttr0"))) {
+		/* Both plans implicitly add their uplink even if no port was named. */
+		why = "IPTV-owned uplink";
+	} else {
+		return ZMESH_OK;
+	}
+	if (log_buf && log_sz)
+		(void)snprintf(log_buf, log_sz, "zwrt: AC VLAN refused: %s", why);
+	if (!no_commands())
+		fprintf(stderr, "zmesh-agent: AC VLAN refused: %s\n", why);
+	return ZMESH_ERR_INVAL;
 }
 
 static __attribute__((noinline)) zmesh_err_t
@@ -3729,12 +3850,12 @@ zwrt_apply_ac_port_vlan(const uint8_t ctrl_mac[6],
 			char *log_buf, size_t log_sz)
 {
 	char uplink_if[16] = "";
-	char iptv_ports[128] = "";
+	struct zwrt_iptv_state iptv;
 	char resolved_if[ZMESH_WIRE_MAX_AC_PORTS][16];
 	uint16_t vids[32];
 	size_t vid_cnt = 0U, n_ports = 0U, i, j, v;
 	uint16_t mgmt_vid, dm_sec;
-	bool iptv_enabled = false, iptv_hybrid = false;
+	zmesh_err_t rc;
 	char token[64];
 
 	if (!pv || pv->port_count > ZMESH_WIRE_MAX_AC_PORTS)
@@ -3744,20 +3865,10 @@ zwrt_apply_ac_port_vlan(const uint8_t ctrl_mac[6],
 	if (mgmt_vid > 4094U)
 		return ZMESH_ERR_INVAL;
 
-	zwrt_iptv_read_state(&iptv_enabled, &iptv_hybrid, iptv_ports, sizeof(iptv_ports));
-	/*
-	 * IPTV A+B hybrid mode (zte_iptv.main.mode='ipoe_bridge_hybrid') owns
-	 * br-lan runtime bridge VLAN filtering without UCI bridge-vlan entries;
-	 * running `network reload` here would wipe all runtime IPTV VLANs.
-	 */
-	if (iptv_enabled && iptv_hybrid && strcmp(g_bridge, "br-lan") == 0) {
-		if (log_buf && log_sz > 0U)
-			(void)snprintf(log_buf, log_sz,
-				       "zwrt: reject port_vlan on br-lan while zte_iptv ipoe_bridge_hybrid is active");
-		return ZMESH_ERR_INVAL;
-	}
-
 	(void)zwrt_detect_backhaul(ctrl_mac, uplink_if, sizeof(uplink_if));
+	rc = zwrt_check_iptv(&iptv, uplink_if, log_buf, log_sz);
+	if (rc != ZMESH_OK)
+		return rc;
 	(void)zwrt_probe_ports(g_zwrt_ac_ports, ZMESH_MAX_PORTS, &n_ports);
 
 	memset(resolved_if, 0, sizeof(resolved_if));
@@ -3781,16 +3892,16 @@ zwrt_apply_ac_port_vlan(const uint8_t ctrl_mac[6],
 		}
 		if (!zwrt_is_safe_ifname(ifn))
 			return ZMESH_ERR_INVAL;
-		if (iptv_enabled && zwrt_port_in_list(iptv_ports, ifn)) {
+		if (zwrt_iptv_owns(&iptv, ifn)) {
 			if (log_buf && log_sz > 0U)
 				(void)snprintf(log_buf, log_sz,
 					       "zwrt: reject port_vlan on IPTV-owned port %s", ifn);
 			return ZMESH_ERR_INVAL;
 		}
-		if (strcmp(ifn, "fttr0") == 0 && strcmp(uplink_if, "pon") != 0) {
+		if ((!strcmp(ifn, "fttr0") || !strcmp(ifn, "pon")) && strcmp(uplink_if, "pon") != 0) {
 			if (log_buf && log_sz > 0U)
 				(void)snprintf(log_buf, log_sz,
-					       "zwrt: reject port_vlan on optical FTTR port fttr0");
+					       "zwrt: reject port_vlan on optical FTTR port %s", ifn);
 			return ZMESH_ERR_INVAL;
 		}
 		(void)snprintf(resolved_if[i], sizeof(resolved_if[i]), "%.15s", ifn);
@@ -4142,16 +4253,11 @@ zwrt_apply_ac_vap_plan(const struct zmesh_ext_ac_vap_plan_msg *plan,
 			zwrt_add_unique_vid(tagged_vids, &n_tvid, ZMESH_WIRE_MAX_AC_VAPS, vp->vlan_id);
 	}
 
-	if (n_tvid > 0U && strcmp(g_bridge, "br-lan") == 0) {
-		bool iptv_en = false, iptv_hy = false;
+	if (n_tvid > 0U) {
+		zmesh_err_t rc = zwrt_check_iptv(NULL, g_uplink_if, log_buf, log_sz);
 
-		zwrt_iptv_read_state(&iptv_en, &iptv_hy, NULL, 0U);
-		if (iptv_en && iptv_hy) {
-			if (log_buf && log_sz > 0U)
-				(void)snprintf(log_buf, log_sz,
-					       "zwrt: reject vlan vap_plan on br-lan while zte_iptv ipoe_bridge_hybrid is active");
-			return ZMESH_ERR_INVAL;
-		}
+		if (rc != ZMESH_OK)
+			return rc;
 	}
 
 	parse_wireless_uci(&n_rad, &n_if);
@@ -4185,7 +4291,8 @@ zwrt_apply_ac_vap_plan(const struct zmesh_ext_ac_vap_plan_msg *plan,
 
 		/* The sandbox also removes previously generated VLAN sections. */
 		build_path(net_path, sizeof(net_path), "/etc/config/network");
-		net_changed = access(net_path, F_OK) == 0;
+		net_changed = access(net_path, F_OK) == 0 &&
+			      zwrt_check_iptv(NULL, g_uplink_if, NULL, 0U) == ZMESH_OK;
 	}
 	if (!zwrt_arm_ac_2pc_snapshot(plan->tx_id, token, true, net_changed))
 		return ZMESH_ERR_IO;

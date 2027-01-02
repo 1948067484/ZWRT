@@ -514,7 +514,7 @@ static __attribute__((noinline)) void check_client_caps(void)
 		"\"ht\":\"true\",\"vht\":1,\"he\":trueish,\"eht\":false",
 		"\"rrm\":[-1],\"extended_capabilities\":[0,0,264]",
 		"\"rrm\":[1.2],\"extended_capabilities\":[0,0,\"8\"]",
-		"\"rrm\":[0,1],\"extended_capabilities\":[8,8]", "\"signal\":-45"
+		"\"rrm\":[0,1],\"extended_capabilities\":[]", "\"signal\":-45"
 	};
 	static char rows[256], reply[384];
 	char mac[18], other[18];
@@ -567,6 +567,11 @@ static __attribute__((noinline)) void check_client_caps(void)
 		sample_clients(st, 1U);
 		assert(!st[0].wifi_gen && !st[0].rrm_capable && !st[0].btm_cap_known && !st[0].btm_capable);
 	}
+	/* IEEE 802.11-2020 §9.4.2.27: valid 2-octet extended_capabilities omits octet 2 (BTM=0). */
+	(void)snprintf(reply, sizeof(reply), "{\"clients\":{\"%s\":{\"rrm\":[0,1],\"extended_capabilities\":[8,8]}}}", mac);
+	zput("hostapd.phy0.0-ap0", reply);
+	sample_clients(st, 1U);
+	assert(!st[0].wifi_gen && !st[0].rrm_capable && st[0].btm_cap_known && !st[0].btm_capable);
 	(void)snprintf(reply, sizeof(reply), "{\"clients\":{\"%s\":{\"he\":true}}}", mac);
 	zput("hostapd.phy0.0-ap0", reply);
 	zput("fail", "");
@@ -632,8 +637,14 @@ static __attribute__((noinline)) void check_btm_known_he_wire(void)
 	} cases[] = {
 		{ "HE missing ext_capab", "\"he\":true",
 		  6U, false, false, true, 6U, true, 6U },
-		{ "HE short ext_capab", "\"he\":true,\"extended_capabilities\":[0,0]",
+		{ "HE empty ext_capab", "\"he\":true,\"extended_capabilities\":[]",
 		  6U, false, false, true, 6U, true, 6U },
+		{ "HE malformed ext_capab", "\"he\":true,\"extended_capabilities\":[0,256]",
+		  6U, false, false, true, 6U, true, 6U },
+		{ "HE short 1-byte ext_capab", "\"he\":true,\"extended_capabilities\":[4]",
+		  6U, true, false, true, (uint8_t)(6U | ZMESH_STA_BTM_KNOWN), true, 6U },
+		{ "HE short 2-byte ext_capab", "\"he\":true,\"extended_capabilities\":[0,0]",
+		  6U, true, false, true, (uint8_t)(6U | ZMESH_STA_BTM_KNOWN), true, 6U },
 		{ "HE explicit unsupported", "\"he\":true,\"extended_capabilities\":[0,0,16]",
 		  6U, true, false, true, (uint8_t)(6U | ZMESH_STA_BTM_KNOWN), true, 6U },
 		{ "HE explicit supported", "\"he\":true,\"extended_capabilities\":[0,0,8]",

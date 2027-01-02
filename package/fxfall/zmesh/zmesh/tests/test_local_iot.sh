@@ -405,6 +405,59 @@ EOF
 		check "6g" "$(opt default_radio3 ssid)" "$2"
 		check "no duplicate AP" "$(grep -c '^config wifi-iface ' wireless)" 4
 	}
+	# A high radio listed first must not also consume the low radio's slot.
+	qca_radio() {
+		printf "config wifi-device '%s'\n\toption type 'qcawificfg80211'\n\toption hwmode '11a'\n\toption channel '%s'\n" "$1" "$2"
+	}
+	for pair in explicit high-auto auto-low override; do
+		for mode in flat ac; do
+			config wired 0
+			printf "\toption ssid_5gh 'High'\n\toption passphrase_5gh 'test-high-5gh'\n" >> zmesh
+			case "$pair" in
+				explicit) printf "config wifi-device 'radio1'\n\toption band '5gh'\nconfig wifi-device 'radio2'\n\toption band '5g'\n" ;;
+				high-auto|override) qca_radio radio1 157; qca_radio radio2 auto ;;
+				auto-low) qca_radio radio1 auto; qca_radio radio2 44 ;;
+			esac > wireless
+			ap default_radio1 radio1 HighUser
+			ap default_radio2 radio2 LowUser
+			if [ "$mode" = ac ]; then
+				uc zmesh-compile-cfg --materialize-flat
+			fi
+			if [ "$pair" = override ]; then
+				printf "\nconfig node 'local'\n\toption node_id '%s'\n\toption band_5gh_channel 'auto'\n" "$ZMESH_LOCAL_MAC" >> zmesh
+			fi
+			compile
+			for round in 1 2 3; do
+				sync_wifi; apply
+				if [ "$pair" = override ]; then
+					check "$mode round $round high channel" "$(opt radio1 channel)" auto
+					check "$mode round $round low channel" "$(opt radio2 channel)" auto
+					check "$mode round $round original" "$(opt radio1 zmesh_orig_channel)" 157
+					check "$mode round $round applied" "$(opt radio1 zmesh_set_channel)" auto
+					check "$mode round $round low unclaimed" "$(opt radio2 zmesh_set_channel)" ""
+				fi
+				check "$pair $mode high SSID" "$(opt default_radio1 ssid)" High
+				check "$pair $mode low SSID" "$(opt default_radio2 ssid)" Main_5G
+				check "$pair $mode high key" "$(opt default_radio1 key)" test-high-5gh
+				check "$pair $mode low key" "$(opt default_radio2 key)" test-main-5g
+				check "$pair $mode AP count" "$(grep -c '^config wifi-iface ' wireless)" 2
+			done
+			if [ "$pair" = override ]; then
+				# A channel change in the wireless settings relinquishes the old slot.
+				LD_LIBRARY_PATH="${UCODE_LIB:-}" "${UCODE:-ucode}" -e '
+					const c = require("uci").cursor(getenv("ZMESH_UCI_CONFDIR"));
+					assert(c.set("wireless", "radio1", "channel", "44"));
+					assert(c.commit("wireless"));
+				'
+				sync_wifi; apply
+				check "$mode manual channel" "$(opt radio1 channel)" 44
+				check "$mode stale original removed" "$(opt radio1 zmesh_orig_channel)" ""
+				check "$mode stale marker removed" "$(opt radio1 zmesh_set_channel)" ""
+				check "$mode low after edit" "$(opt default_radio1 ssid)" Main_5G
+				check "$mode high after edit" "$(opt default_radio2 ssid)" High
+			fi
+		done
+	done
 	for mode in flat ac; do
 		tri_setup
 		printf "\toption ssid_5gh 'High'\n" >> zmesh
@@ -772,6 +825,37 @@ compile; sync_wifi; apply
 count Visitors 0; count Office 0
 check "original SSID" "$(opt default_radio0 ssid)" User
 check "original key" "$(opt default_radio0 key)" untouched-key
+# Fail a real libuci commit after staging changes. A directory in place of
+# the loaded file fails the write even when the test runs as root.
+(
+	mkdir commit_failure
+	cd commit_failure
+	export ZMESH_UCI_CONFDIR="$PWD"
+	config wired 0
+	printf "config device 'lan_bridge'\n\toption name 'br-lan'\n\tlist ports 'lan3'\n" > network
+	printf "config wifi-device 'radio0'\n\toption band '2g'\n" > wireless
+	ap default_radio0 radio0 User
+	printf '%s\n' '{}' > local_effective_plan.json
+	apply
+	apply
+	cp wireless wireless.before
+	printf '%s\n' '{"beacon_int_ms":120,"port_vlans":[{"port":"lan3","mode":"access","pvid":34}]}' > local_effective_plan.json
+	sed '/^const wireless_path =/i\
+assert(fs.rename("network", "network.before"));\
+fs.mkdir("network", 0700);
+' "$S/apply-local-ac.uc" > fail.uc
+	rc=0
+	LD_LIBRARY_PATH="${UCODE_LIB:-}" "${UCODE:-ucode}" fail.uc --plan local_effective_plan.json 2>err || rc=$?
+	check 'failed network commit' "$rc" 1
+	grep -Fq 'failed to commit network' err
+	[ -d network ]
+	cmp wireless.before wireless
+	rmdir network
+	mv network.before network
+	apply
+	grep -q "config bridge-vlan 'zmesh_bv_34'" network
+	check 'wireless commit after retry' "$(opt radio0 beacon_int)" 120
+)
 # Older configurations use zmesh_ap_<radio> alongside manually added APs.
 sed -i "s/'default_radio/'zmesh_ap_radio/g" wireless
 config wireless 1; compile; sync_wifi; apply
@@ -781,4 +865,95 @@ check "legacy secondary" "$(opt custom ssid)" Other
 uc sync-local-wifi --restore --no-reload
 check "legacy restored" "$(opt zmesh_ap_radio0 ssid)" User
 check "legacy WDS restored" "$(opt zmesh_ap_radio0 wds)" ''
+# IPTV A+B keeps runtime VLANs on every br-lan port, including unselected ones.
+(
+	mkdir hybrid
+	cd hybrid
+	export ZMESH_UCI_CONFDIR="$PWD"
+	config wired 0
+	: > dhcp; : > firewall
+	printf "config wifi-device 'radio0'\n\toption band '2g'\n" > wireless
+	ap default_radio0 radio0 User
+	cat > base <<'EOF'
+config device 'lan_bridge'
+	option type 'bridge'
+	option name 'br-lan'
+	list ports 'lan2'
+	list ports 'lan3'
+config device 'other_bridge'
+	option type 'bridge'
+	option name 'br-ac'
+	list ports 'lan4'
+EOF
+	cp base network
+	iptv() {
+		printf "config iptv 'main'\n\toption enabled '%s'\n\toption mode '%s'\n\tlist lan_ports 'lan2'\n" "$1" "$2" > zte_iptv
+	}
+	refused() {
+		printf '%s\n' "$1" > local_effective_plan.json
+		for f in network wireless dhcp firewall zte_iptv; do cp "$f" "$f.before"; done
+		rc=0; apply 2>err || rc=$?
+		check 'hybrid VLAN conflict' "$rc" 2
+		grep -Fq "${2:-refused bridge-vlan update on br-lan}" err
+		for f in network wireless dhcp firewall zte_iptv; do cmp "$f" "$f.before"; done
+	}
+	port='{"port_vlans":[{"port":"lan3","mode":"access","pvid":34}]}'
+	iptv 1 ipoe_bridge_hybrid
+	refused "$port"
+	refused '{"port_vlans":[{"port":"lan3","pvid":1}]}'
+	refused '{"vaps":[{"kind":"extra","vlan_id":34,"ssid":"Tagged"}]}'
+	# A plan without VLANs is safe unless it would clean up old br-lan state.
+	printf '%s\n' '{"beacon_int_ms":120}' > local_effective_plan.json
+	apply
+	check 'ordinary Wi-Fi during IPTV' "$(opt radio0 beacon_int)" 120
+	printf "config bridge-vlan 'zmesh_bv_34'\n\toption device 'br-lan'\n\toption vlan '34'\n" >> network
+	refused '{}'
+	refused '{"bridge":"br-ac","port_vlans":[{"port":"lan4","pvid":1}]}'
+	cp base network
+	printf "config interface 'zmesh_vlan_34'\n\toption device 'br-lan.34'\n" >> network
+	refused '{}'
+	cp base network
+	printf '%s\n' '{"bridge":"br-ac","port_vlans":[{"port":"lan4","mode":"access","pvid":34}]}' > local_effective_plan.json
+	apply
+	grep -q "option device 'br-ac'" network
+	apply
+	# Removing old br-ac VLANs alone must not count as changing br-lan.
+	printf '%s\n' '{}' > local_effective_plan.json
+	apply
+	! grep -q 'zmesh_bv_34' network || exit 1
+	for marker in "list _hybrid_links 'pon.99'" "option _hybrid_brstate_saved '1'" "option _hybrid_force_saved '1'"; do
+		iptv 0 ipoe_wan_only
+		printf '\t%s\n' "$marker" >> zte_iptv
+		refused "$port" 'zte_iptv hybrid cleanup is pending'
+	done
+	# A broken configuration must not be mistaken for a missing package.
+	printf '%s\n' "invalid directive" > zte_iptv
+	refused "$port" 'zte_iptv configuration cannot be loaded'
+	# Retry after cleanup, and with an unrelated enabled IPTV mode.
+	iptv 0 ipoe_bridge_hybrid
+	apply
+	grep -q "option device 'br-lan'" network
+	iptv 1 ipoe_wan_only
+	apply
+	grep -q "config bridge-vlan 'zmesh_bv_34'" network
+	# WAN-only retains the selection but has returned lan2 to br-lan.
+	lan2='{"port_vlans":[{"port":"lan2","mode":"access","pvid":34}]}'
+	printf '%s\n' "$lan2" > local_effective_plan.json
+	apply
+	sed -n "/^config bridge-vlan 'zmesh_bv_34'/,/^$/p" network | grep -Fq "list ports 'lan2:u*'"
+	printf "\tlist _pulled_ports 'lan2:u*'\n" >> zte_iptv
+	refused "$lan2" 'refused IPTV-owned port lan2'
+	iptv 1 ipoe_route
+	refused "$lan2" 'refused IPTV-owned port lan2'
+	iptv 1 ipoe_bridge
+	printf "\tlist lan_ports 'lan3:t'\n" >> zte_iptv
+	refused "$port" 'refused IPTV-owned port lan3'
+	iptv 0 ipoe_wan_only
+	printf "\toption _pulled_ports 'lan4 lan2:u*'\n" >> zte_iptv
+	refused "$lan2" 'refused IPTV-owned port lan2'
+	iptv 0 ipoe_wan_only
+	printf "\nconfig device 'zte_iptv_br'\n\tlist ports 'pon.99'\n\tlist ports 'lan2:u*'\n" >> network
+	refused "$lan2" 'refused IPTV-owned port lan2'
+	refused '{"port_vlans":[{"port":"fttr0","pvid":1}]}' 'refused optical FTTR port fttr0'
+)
 echo "test_local_iot: OK"

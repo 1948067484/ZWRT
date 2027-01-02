@@ -136,6 +136,21 @@ static void nnp_pon_hw_write_tcont(struct nnp_pon_ctx *pon,
 	writel(val, pon->pon_base + off);
 }
 
+/*
+ * The GPON GEM table (`0x8c000 + 4 * gem_port`) is read-pipelined: the first
+ * read latches the entry addressed by the bus transaction and returns the
+ * previous read's data, so callers must hold `pon->lock` across the dummy
+ * fetch read and the second data read.
+ */
+static u32 nnp_pon_gpon_read_gem_entry_locked(struct nnp_pon_ctx *pon,
+					      u16 gem_port)
+{
+	void __iomem *entry = pon->pon_base + 0x8c000U + 4U * gem_port;
+
+	(void)readl(entry);
+	return readl(entry);
+}
+
 static void nnp_pon_hw_write_dgem(struct nnp_pon_ctx *pon,
 				   u16 gem_port, u32 attr)
 {
@@ -145,14 +160,21 @@ static void nnp_pon_hw_write_dgem(struct nnp_pon_ctx *pon,
 	if (!pon || !pon->pon_base)
 		return;
 	if (pon->pon_mode == NNP_PON_MODE_GPON) {
+		unsigned long flags;
+
 		if (gem_port >= 4096U)
 			return;
-		cur = readl(pon->pon_base + 0x8c000U + 4U * gem_port);
-		next = attr ?
-		       (((cur & BIT(1)) |
-			 (test_bit(gem_port, pon->gpon_aes_ports) ? BIT(1) : 0U)) |
-			BIT(0)) : 0U;
+		spin_lock_irqsave(&pon->lock, flags);
+		if (attr) {
+			cur = nnp_pon_gpon_read_gem_entry_locked(pon, gem_port);
+			next = ((cur & BIT(1)) |
+				(test_bit(gem_port, pon->gpon_aes_ports) ?
+				 BIT(1) : 0U)) | BIT(0);
+		} else {
+			next = 0U;
+		}
 		writel(next, pon->pon_base + 0x8c000U + 4U * gem_port);
+		spin_unlock_irqrestore(&pon->lock, flags);
 		return;
 	}
 	if (!nnp_pon_mode_is_xgmac(pon->pon_mode))
@@ -183,14 +205,19 @@ static void nnp_pon_hw_write_ugem(struct nnp_pon_ctx *pon,
 	if (!pon || !pon->pon_base)
 		return;
 	if (pon->pon_mode == NNP_PON_MODE_GPON) {
+		unsigned long flags;
 		u32 cur;
 
 		if (gem_port >= 4096U)
 			return;
-		cur = readl(pon->pon_base + 0x8c000U + 4U * gem_port);
+		spin_lock_irqsave(&pon->lock, flags);
+		cur = nnp_pon_gpon_read_gem_entry_locked(pon, gem_port);
+		/* Preserve ITU-T G.984.3 Encrypted_Port-ID PLOAM state */
+		aes_en |= test_bit(gem_port, pon->gpon_aes_ports);
 		if (cur & BIT(0))
 			writel((cur & ~BIT(1)) | (aes_en ? BIT(1) : 0U),
 			       pon->pon_base + 0x8c000U + 4U * gem_port);
+		spin_unlock_irqrestore(&pon->lock, flags);
 		return;
 	}
 	if (!nnp_pon_mode_is_xgmac(pon->pon_mode))
@@ -306,7 +333,8 @@ int nnp_pon_provision_gem(struct nnp_pon_ctx *pon, u16 gem_id,
 			eff_aes = aes_en &&
 				  !!(readl(pon->pon_base + 0x5a040U) & BIT(2));
 		else if (pon->pon_mode == NNP_PON_MODE_GPON)
-			eff_aes = aes_en && (pon->ploam_fsm.keys_derived != 0U);
+			eff_aes = aes_en ||
+				  test_bit(gem_id, pon->gpon_aes_ports);
 		nnp_pon_hw_write_ugem(pon, gem_id, eff_aes);
 	} else if (ds_en && pon->pon_mode == NNP_PON_MODE_GPON) {
 		nnp_pon_hw_write_ugem(pon, gem_id, false);
@@ -3203,17 +3231,21 @@ static void nnp_pon_poll_gpon_locked(struct nnp_pon_ctx *pon)
 				u32 cur;
 
 				if (port_id < 4096U) {
+					unsigned long flags;
+
+					spin_lock_irqsave(&pon->lock, flags);
 					if (aes_en)
 						__set_bit(port_id, pon->gpon_aes_ports);
 					else
 						__clear_bit(port_id, pon->gpon_aes_ports);
-					cur = readl(pon->pon_base + 0x8c000U +
-						    4U * port_id);
+					cur = nnp_pon_gpon_read_gem_entry_locked(
+						pon, port_id);
 					if (cur & BIT(0))
 						writel((cur & ~BIT(1)) |
 						       (aes_en ? BIT(1) : 0U),
 						       pon->pon_base + 0x8c000U +
 						       4U * port_id);
+					spin_unlock_irqrestore(&pon->lock, flags);
 				}
 				nnp_pon_gpon_send_ack(pon, dst_id, msg_id,
 						      content);

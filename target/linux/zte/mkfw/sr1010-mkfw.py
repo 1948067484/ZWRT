@@ -1,24 +1,21 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Pack an OpenWrt kernel (+ optional rootfs) into the ZXSLC SR1010 format.
+"""Pack an OpenWrt kernel (+ optional rootfs) into the ZXSLC SR1010 slot format.
 
-The output byte-for-byte matches the vendor upgrade package layout, so the
-same file installs from the vendor web UI or from OpenWrt sysupgrade, letting
-the two systems swap in place on dual-slot SR1010 or boot the 16 MiB kernel
-slot (`--kernel-only`, `H_FS_SIZE = 0`) on merged UBI `sr1010-max`.
+The output matches the SR1010 dual-slot package layout so images can be
+installed via recovery or OpenWrt sysupgrade on dual-slot SR1010 devices:
 
   0x000  outer magic (16 bytes)
-  0x010  header_offset, 0 = unsigned package (vendor VerifySign is skipped)
+  0x010  header_offset, 0 = unsigned package
   0x014  512-byte version header
-  0x214  body: vendor U-Boot (0x180000)
+  0x214  body: stage-2 bootloader (0x180000)
                 | kernel magic (32) + AES-128-ECB(FIT)
                 | pad to erase block
                 | [optional squashfs rootfs (plain) or dummy stub]
 
-The vendor U-Boot decrypts the kernel before bootm and CRC-checks the U-Boot,
-kernel and (when H_FS_SIZE > 0) rootfs regions. When H_FS_SIZE == 0, stage-2
-U-Boot skips the rootfs CRC check and boots the FIT kernel directly while
-Linux mounts `ubi0:rootfs`. CRC-32 here uses the standard Ethernet polynomial.
+Stage-1 validates the 512-byte version header CRCs and stage-2 / encrypted
+kernel CRCs, and stage-2 decrypts the FIT before bootm. CRC-32 uses the
+standard IEEE 802.3 polynomial.
 """
 
 import argparse
@@ -38,11 +35,13 @@ VER_HDR_SIZE = 0x200
 UBOOT_SIZE = 0x180000
 BLOCK = 0x20000
 
-# Each stock firmware slot is 41 MiB (`sr1010-max` overrides to 16 MiB via
-# `--slot-size 0x1000000`). The version header takes one more block after the
-# body, and a few blocks may be bad, so keep room for both.
+# Each dual-slot firmware slot is 41 MiB (overridable via `--slot-size`).
+# The version header takes one more block after the body, and a few blocks may
+# be bad, so keep room for both.
 SLOT_SIZE = 0x2900000
 SLOT_SPARE_BLOCKS = 8
+SLOT1_OFF = 0x600000
+SLOT2_OFF = 0x2F00000
 
 BODY_OFS = 0x214          # body start in an unsigned package
 
@@ -55,11 +54,16 @@ H_FS_SIZE = 0x40
 H_FS_FILEOFS = 0x44       # absolute file offset of the rootfs
 H_FS_CRC = 0x48
 H_PRODUCT = 0x6C          # 52-byte product string
-H_BOOT_INCLUDED = 0x8C    # non-zero asks the flasher to update U-Boot too
+H_BOOT_INCLUDED = 0x8C    # non-zero asks the flasher to update bootloader too
+H_BODY_OFS = 0x94         # body offset in package
 H_UBOOT_CRC = 0x98
 H_CRC = 0xA4              # CRC over header[0:0xA4]
 H_BUILD = 0xA8            # 16-byte build time
 H_INNER_MAGIC = 0xF4
+H_TRIAL = 0x120
+H_SLOT_START = 0x1F0
+H_SERIAL = 0x1F4
+H_NEW = 0x1F8
 H_CRC2 = 0x1FC            # CRC over header[0:0x1FC], computed after H_CRC
 
 
@@ -91,9 +95,9 @@ def aes_ecb(plaintext, openssl):
     return out
 
 
-# Patches for the SR1010 stage-2 U-Boot (FV1002B7.8000, build Aug 17 2026).
+# Patches for the expected SR1010 stage-2 bootloader image.
 # Every entry verifies the exact expected instruction bytes before patching,
-# so any mismatched U-Boot build is refused.
+# so any mismatched bootloader build is refused.
 #
 # 1. Stage-2 kernel startup copies the kernel region into a heap buffer before
 #    decryption. U-Boot's heap is only 8 MiB, so a kernel FIT larger than about
@@ -128,44 +132,129 @@ UBOOT_PATCHES = (
 def patch_uboot(uboot):
     uboot = bytearray(uboot)
     for ofs, old, new, why in UBOOT_PATCHES:
-        old, new = bytes.fromhex(old), bytes.fromhex(new)
-        if uboot[ofs:ofs + len(old)] != old:
-            sys.exit("U-Boot differs from the expected build at %#x (found %s, "
+        old_b, new_b = bytes.fromhex(old), bytes.fromhex(new)
+        cur = bytes(uboot[ofs:ofs + len(old_b)])
+        if cur == new_b:
+            print("stage-2 %#x already patched (%s)" % (ofs, why), file=sys.stderr)
+            continue
+        if cur != old_b:
+            sys.exit("stage-2 differs from the expected build at %#x (found %s, "
                      "expected %s): refusing to patch"
-                     % (ofs, uboot[ofs:ofs + len(old)].hex(), old.hex()))
-        uboot[ofs:ofs + len(new)] = new
-        print("patched U-Boot %#x: %s -> %s (%s)" % (ofs, old.hex(), new.hex(), why),
+                     % (ofs, cur.hex(), old_b.hex()))
+        uboot[ofs:ofs + len(new_b)] = new_b
+        print("patched stage-2 %#x: %s -> %s (%s)" % (ofs, old_b.hex(), new_b.hex(), why),
               file=sys.stderr)
     return bytes(uboot)
 
 
-def load_components(header_path, uboot_path):
+def _valid_hdr(hdr):
+    return (len(hdr) == VER_HDR_SIZE and
+            hdr[H_INNER_MAGIC:H_INNER_MAGIC + 16] == INNER_MAGIC and
+            crc32(hdr[:H_CRC]) == struct.unpack_from("<I", hdr, H_CRC)[0] and
+            crc32(hdr[:H_CRC2]) == struct.unpack_from("<I", hdr, H_CRC2)[0])
+
+
+def _clean_runtime_hdr_fields(hdr):
+    hdr = bytearray(hdr)
+    put_u32(hdr, H_BODY_OFS, BODY_OFS)
+    put_u32(hdr, H_TRIAL, 0)
+    put_u32(hdr, H_SLOT_START, 0)
+    put_u32(hdr, H_SERIAL, 0)
+    put_u32(hdr, H_NEW, 0)
+    return hdr
+
+
+def _extract_slot_region(data, slot_off, slot_span):
+    if slot_off + UBOOT_SIZE + BLOCK > len(data):
+        return None
+    end = min(len(data), slot_off + slot_span)
+    uboot = data[slot_off:slot_off + UBOOT_SIZE]
+    ucrc = crc32(uboot)
+    best = None
+    for ofs in range(slot_off + UBOOT_SIZE, end - VER_HDR_SIZE + 1, BLOCK):
+        cand = data[ofs:ofs + VER_HDR_SIZE]
+        if not _valid_hdr(cand):
+            continue
+        if struct.unpack_from("<I", cand, H_UBOOT_CRC)[0] != ucrc:
+            continue
+        serial = struct.unpack_from("<I", cand, H_SERIAL)[0]
+        if best is None or serial > best[0]:
+            best = (serial, cand, uboot)
+    return best
+
+
+def load_from_backup(backup_path):
+    p = Path(backup_path)
+    if not p.is_file():
+        sys.exit("SR1010 backup file not found: %s" % backup_path)
+    data = p.read_bytes()
+
+    # Format 1: SR1010 upgrade package (OUTER_MAGIC at offset 0)
+    if len(data) >= 0x214 + UBOOT_SIZE and data[:16] == OUTER_MAGIC:
+        hdr_ofs = struct.unpack_from("<I", data, 0x10)[0]
+        vh_pos = 0x14 + hdr_ofs
+        body_pos = 0x214 + hdr_ofs
+        if body_pos + UBOOT_SIZE <= len(data):
+            hdr = data[vh_pos:vh_pos + VER_HDR_SIZE]
+            uboot = data[body_pos:body_pos + UBOOT_SIZE]
+            if _valid_hdr(hdr) and crc32(uboot) == struct.unpack_from("<I", hdr, H_UBOOT_CRC)[0]:
+                print("extracted stage-2 + header from SR1010 package: %s" % backup_path,
+                      file=sys.stderr)
+                return _clean_runtime_hdr_fields(hdr), uboot
+
+    # Format 2: Full SPI-NAND dump (128 MiB; firmware-slot1 @ 0x600000 / slot2 @ 0x2f00000)
+    if len(data) >= SLOT2_OFF + UBOOT_SIZE + BLOCK:
+        best = None
+        for soff in (SLOT1_OFF, SLOT2_OFF):
+            hit = _extract_slot_region(data, soff, SLOT_SIZE)
+            if hit is not None and (best is None or hit[0] > best[0]):
+                best = hit
+        if best is not None:
+            print("extracted stage-2 + header from full NAND dump (serial=%u): %s"
+                  % (best[0], backup_path), file=sys.stderr)
+            return _clean_runtime_hdr_fields(best[1]), best[2]
+
+    # Format 3: Single-slot MTD dump (firmware-slot1 / firmware-slot2)
+    hit = _extract_slot_region(data, 0, min(len(data), SLOT_SIZE))
+    if hit is not None:
+        print("extracted stage-2 + header from single-slot MTD dump (serial=%u): %s"
+              % (hit[0], backup_path), file=sys.stderr)
+        return _clean_runtime_hdr_fields(hit[1]), hit[2]
+
+    sys.exit("could not locate a valid SR1010 stage-2 + 512B version header in %s "
+             "(expected upgrade package, single-slot MTD dump, or 128 MiB SPI-NAND dump)"
+             % backup_path)
+
+
+def load_components(header_path, uboot_path, backup_path):
+    if backup_path and (not header_path or not uboot_path):
+        return load_from_backup(backup_path)
     if not header_path or not uboot_path:
-        sys.exit("SR1010_HEADER_BIN and SR1010_UBOOT_BIN (or --header / --uboot) are required; "
-                 "see docs/flashing/ttl-flash-sr1010.md for device backup instructions")
+        sys.exit("SR1010_BACKUP_BIN (--backup) or SR1010_HEADER_BIN + SR1010_UBOOT_BIN "
+                 "(--header / --uboot) are required; place sr1010.bin in the build root "
+                 "or configure CONFIG_ZTE_SR1010_BACKUP_BIN in make menuconfig")
     if not Path(header_path).is_file():
         sys.exit("SR1010 header component not found: %s" % header_path)
     if not Path(uboot_path).is_file():
-        sys.exit("SR1010 U-Boot component not found: %s" % uboot_path)
+        sys.exit("SR1010 stage-2 component not found: %s" % uboot_path)
     hdr = bytearray(Path(header_path).read_bytes())
     uboot = Path(uboot_path).read_bytes()
-    if len(hdr) != VER_HDR_SIZE or hdr[H_INNER_MAGIC:H_INNER_MAGIC + 16] != INNER_MAGIC:
-        sys.exit("invalid SR1010 header component")
-    if (crc32(hdr[:H_CRC]) != struct.unpack_from("<I", hdr, H_CRC)[0] or
-            crc32(hdr[:H_CRC2]) != struct.unpack_from("<I", hdr, H_CRC2)[0]):
-        sys.exit("SR1010 header component CRC mismatch")
+    if not _valid_hdr(hdr):
+        sys.exit("invalid SR1010 header component or CRC mismatch")
     if len(uboot) != UBOOT_SIZE or crc32(uboot) != struct.unpack_from("<I", hdr, H_UBOOT_CRC)[0]:
-        sys.exit("SR1010 U-Boot component size/CRC mismatch")
-    return hdr, uboot
+        sys.exit("SR1010 stage-2 component size/CRC mismatch")
+    return _clean_runtime_hdr_fields(hdr), uboot
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--backup", default=os.environ.get("SR1010_BACKUP_BIN", ""),
+                    help="SR1010 single backup file (package, slot MTD dump, or 128 MiB NAND dump)")
     ap.add_argument("--header", default=os.environ.get("SR1010_HEADER_BIN", ""),
                     help="512-byte SR1010 version header backup (or env SR1010_HEADER_BIN)")
     ap.add_argument("--uboot", default=os.environ.get("SR1010_UBOOT_BIN", ""),
-                    help="1.5 MiB SR1010 U-Boot backup (or env SR1010_UBOOT_BIN)")
+                    help="1.5 MiB SR1010 stage-2 backup (or env SR1010_UBOOT_BIN)")
     ap.add_argument("--kernel-only", action="store_true",
                     help="pack U-Boot + kernel only (H_FS_SIZE=0 for UBI rootfs)")
     ap.add_argument("--dummy-rootfs", action="store_true",
@@ -195,7 +284,7 @@ def main():
         output_path = args.output
         rootfs = Path(args.rootfs_or_output).read_bytes()
 
-    hdr, uboot = load_components(args.header, args.uboot)
+    hdr, uboot = load_components(args.header, args.uboot, args.backup)
     uboot = patch_uboot(uboot)
     fit = Path(args.kernel).read_bytes()
 

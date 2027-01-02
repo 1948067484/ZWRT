@@ -20,6 +20,7 @@
 /package/openwrt-packages
 /package/thirdparty
 /*.patch
+/sr1010.bin
 /llvm-bpf*
 key-build*
 private-key.pem

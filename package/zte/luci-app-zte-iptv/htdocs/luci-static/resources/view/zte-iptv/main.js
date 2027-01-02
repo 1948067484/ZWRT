@@ -76,6 +76,13 @@ var callIptvStatus = rpc.declare({
 	expect: {}
 });
 
+var callUciGet = rpc.declare({
+	object: 'uci',
+	method: 'get',
+	params: [ 'config' ],
+	reject: true
+});
+
 var callUciCommit = rpc.declare({
 	object: 'uci',
 	method: 'commit',
@@ -461,6 +468,38 @@ function convertPlaylistBatch(rawText, opts) {
 	};
 }
 
+function hybridVlanError(rows) {
+	var owner = rows.find(function(s) {
+		return s.device === 'br-lan' && /^zmesh_(bv|pvbv|vapbv)_[A-Za-z0-9_]+$/.test(s['.name']);
+	});
+	return owner ? _('ZMesh 正在管理 br-lan 的 VLAN。请先停用 A+B 或解除对应的 ZMesh VLAN，并在网络设备页面核对 br-lan 的网桥 VLAN 过滤。') + ' (' + owner['.name'] + ')' : null;
+}
+
+// AC can publish a bridge plan while this page is open. Read without
+// unloading network, which would also discard unrelated local edits.
+function checkLiveHybridVlans() {
+	var unavailable = _('无法读取最新网络配置，未保存 A+B 混合口的变更。请检查权限和连接后重试。');
+	return callUciGet('network').then(function(reply) {
+		var sections = reply && reply.values;
+		if (!sections || typeof sections !== 'object' || Array.isArray(sections) || !Object.keys(sections).length)
+			throw new Error(unavailable);
+
+		var rows = [];
+		Object.keys(sections).forEach(function(id) {
+			var s = sections[id];
+			if (!s || typeof s['.type'] !== 'string')
+				throw new Error(unavailable);
+			if (s['.type'] === 'bridge-vlan')
+				rows.push({ '.name': s['.name'] || id, device: s.device });
+		});
+		var error = hybridVlanError(rows);
+		if (error)
+			throw new Error(error);
+	}, function() {
+		throw new Error(unavailable);
+	});
+}
+
 var CBILanPortMulti = form.Value.extend({
 	portMetaList: [],
 
@@ -606,6 +645,9 @@ var CBILanPortMulti = form.Value.extend({
 
 		var selected = L.toArray(value);
 		if (curMode === 'ipoe_bridge_hybrid') {
+			var error = hybridVlanError(uci.sections('network', 'bridge-vlan'));
+			if (error)
+				return error;
 			if (selected.length === 0)
 				return _('A+B 混合口模式至少需要选择一个物理 LAN 口（如 lan2）；所选端口保留在 br-lan，不会抽离');
 			return true;
@@ -1726,7 +1768,12 @@ return view.extend({
 
 		this.busyAction = true;
 		return mapObj.save(function() {
-			uci.set(pkgName, 'main', 'enabled', '1');
+			function enable() { uci.set(pkgName, 'main', 'enabled', '1'); }
+
+			// Map.save awaits this callback after parsing and before data.save.
+			if (pkgName === 'zte_iptv' && uci.get(pkgName, 'main', 'mode') === 'ipoe_bridge_hybrid')
+				return checkLiveHybridVlans().then(enable);
+			enable();
 		}, true).then(function() {
 			ui.showModal(modalTitle, [ E('p', { 'class': 'spinning' }, modalBody) ], 'cbi-modal');
 			/*
@@ -1937,7 +1984,7 @@ return view.extend({
 			{ mode: 'ipoe_bridge', bridge_router_ipoe: '1' }
 		];
 		var dhcpDeps = [];
-		[ 'none', 'ascii', 'hex', 'auth' ].forEach(function(at) {
+		[ 'none', 'ascii', 'hex', 'auth', 'script' ].forEach(function(at) {
 			ipoeDeps.forEach(function(d) {
 				dhcpDeps.push(Object.assign({ auth_type: at }, d));
 			});
@@ -2057,11 +2104,15 @@ return view.extend({
 		o.value('ascii', _('IPoE 明文 ASCII Option 60 (vendorid)'));
 		o.value('hex', _('IPoE 十六进制 Hex Option 60 (0x3c:...)'));
 		o.value('auth', _('IPoE 账号 + 密码自动封装 Option 60（支持明文 / MD5 / TLV 模板）'));
+		o.value('script', _('IPoE 外部脚本生成 Option 60'));
 		o.value('pppoe', _('PPPoE 账号密码拨号（独立专网会话 + 隔离路由表，不抢占主宽带）'));
 		o.value('static_unauth', _('免拨号静态专网 IP（适用于纯组播或固定静态专网）'));
 		o.default = 'none';
 		ipoeDeps.forEach(function(d) { o.depends(d); });
 
+		o = s.taboption('auth', form.DummyValue, '_script_hint', _('外部脚本'));
+		o.cfgvalue = function() { return _('/etc/zte-iptv/option60.sh（目录和脚本均为 root 所有，权限 700）。应用、启用后开机及手动重拨时执行，5 秒内输出 1–255 字节的纯十六进制文本，不含 0x3c:。自动重试和续租沿用原值。'); };
+		ipoeDeps.forEach(function(d) { o.depends(Object.assign({ auth_type: 'script' }, d)); });
 		o = s.taboption('auth', form.Value, 'pppoe_user', _('PPPoE 专网拨号账号'),
 			_('运营商下发的 IPTV 专网 PPPoE 用户名（持久化保存至 zte_iptv，重启及应用配置后不会丢失）。'));
 		o.placeholder = 'iptv12345678@iptv';

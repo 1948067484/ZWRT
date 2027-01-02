@@ -20,8 +20,7 @@ define Build/sr1010-firmware
 		$(TOPDIR)/target/linux/zte/mkfw/sr1010-mkfw.py \
 		"$(IMAGE_KERNEL)" "$(IMAGE_ROOTFS)" "$@" \
 		--openssl "$(SR1010_OPENSSL)" \
-		--header "$(SR1010_HEADER_BIN)" \
-		--uboot "$(SR1010_UBOOT_BIN)" \
+		$(SR1010_MKFW_ARGS) \
 		-v "$(VERSION_DIST) $(VERSION_NUMBER)" -p "ZXSLC SR1010"
 endef
 
@@ -31,8 +30,7 @@ define Build/sr1010-kernel-slot
 		--kernel-only --slot-size $(1) \
 		"$@" "$@.new" \
 		--openssl "$(SR1010_OPENSSL)" \
-		--header "$(SR1010_HEADER_BIN)" \
-		--uboot "$(SR1010_UBOOT_BIN)" \
+		$(SR1010_MKFW_ARGS) \
 		-v "$(VERSION_DIST) $(VERSION_NUMBER)" -p "ZXSLC SR1010" && \
 	mv "$@.new" "$@"
 endef

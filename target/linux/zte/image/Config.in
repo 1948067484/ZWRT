@@ -49,6 +49,18 @@ config ZTE_ZX279133_ROUTER_DUALSLOT_DEPS
 	select PACKAGE_zte-sr1010-shared-overlay
 	select PACKAGE_luci-app-zte-fwslot if PACKAGE_luci-mod-admin-full
 
+config ZTE_SR1010_BACKUP_BIN
+	string "SR1010 / SR1010-Max backup firmware file path for sysupgrade"
+	depends on TARGET_zte_zx279133
+	default "sr1010.bin"
+	help
+	  Path to a user-supplied SR1010 firmware backup file (upgrade package,
+	  single-slot MTD dump, or 128 MiB full SPI-NAND dump) used to extract
+	  the stage-2 bootloader and version header template when building
+	  zte_zxslc-sr1010 and zte_zxslc-sr1010-max sysupgrade.bin. Relative
+	  paths are resolved from the build root directory. When the file is
+	  absent, both profiles degrade gracefully to initramfs.itb only.
+
 config ZTE_ZX279133_ROUTER_UBI_DEPS
 	bool
 	depends on TARGET_zte

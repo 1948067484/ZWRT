@@ -153,8 +153,7 @@ function make_file_uci_cursor(dir) {
 				}
 				push(out, '');
 			}
-			fs.writefile(`${dir}/${pkg}`, join('\n', out));
-			return true;
+			return fs.writefile(`${dir}/${pkg}`, join('\n', out)) != null;
 		}
 	};
 }
@@ -183,13 +182,15 @@ let ctx = uci_mod ? (confdir ? uci_mod.cursor(confdir) : uci_mod.cursor())
 if (!ctx)
 	exit(1);
 
+const commit_pkgs = [];
 function ensure_pkg(pkg) {
 	if (confdir) {
 		let p = `${confdir}/${pkg}`;
 		if (!fs.access(p))
 			fs.writefile(p, '');
 	}
-	ctx.load(pkg);
+	if (ctx.load(pkg))
+		push(commit_pkgs, pkg);
 }
 
 function prefix_to_netmask(plen) {
@@ -275,22 +276,40 @@ ctx.foreach('network', 'device', function(s) {
 
 /* Inspect zte_iptv ownership before modifying br-lan VLANs (#978) */
 let iptv_path = confdir ? `${confdir}/zte_iptv` : '/etc/config/zte_iptv';
-let iptv_enabled = false;
-let iptv_hybrid = false;
+let iptv_lan_guard = null;
 let iptv_ports = {};
-if (fs.access(iptv_path)) {
-	let en = `${ctx.get('zte_iptv', 'main', 'enabled') || ''}`;
-	let en_lc = lc(en);
-	iptv_enabled = (en === '1' || en_lc === 'true' || en_lc === 'yes' || en_lc === 'on' || en_lc === 'enabled');
-	iptv_hybrid = (`${ctx.get('zte_iptv', 'main', 'mode') || ''}` === 'ipoe_bridge_hybrid');
-	let lp = ctx.get('zte_iptv', 'main', 'lan_ports');
-	let larr = (type(lp) === 'array') ? lp :
-		   ((type(lp) === 'string' && length(lp)) ? split(trim(lp), /[ \t,]+/) : []);
-	for (let p in larr) {
-		if (type(p) === 'string' && length(p))
-			iptv_ports[p] = true;
+function track_iptv_ports(raw) {
+	/* zte-iptv-ctl compares the physical name, without e.g. :u*. */
+	const ports = type(raw) === 'array' ? join(' ', raw) : (raw || '');
+	for (let spec in split(ports, /[ \t,]+/)) {
+		const port = split(spec, ':')[0];
+		if (port && index(port, '.') < 0)
+			iptv_ports[port] = true;
 	}
 }
+if (ctx.load('zte_iptv')) {
+	let en = `${ctx.get('zte_iptv', 'main', 'enabled') || ''}`;
+	let en_lc = lc(en);
+	const mode = ctx.get('zte_iptv', 'main', 'mode');
+	const iptv_enabled = (en === '1' || en_lc === 'true' || en_lc === 'yes' || en_lc === 'on' || en_lc === 'enabled');
+	const links = ctx.get('zte_iptv', 'main', '_hybrid_links') || '';
+	if (iptv_enabled && mode === 'ipoe_bridge_hybrid')
+		iptv_lan_guard = 'zte_iptv ipoe_bridge_hybrid is active';
+	else if (length(trim(type(links) === 'array' ? join(' ', links) : links)) > 0 ||
+		 ctx.get('zte_iptv', 'main', '_hybrid_brstate_saved') === '1' ||
+		 ctx.get('zte_iptv', 'main', '_hybrid_force_saved') === '1')
+		iptv_lan_guard = 'zte_iptv hybrid cleanup is pending';
+	/* WAN-only returns the ports but can retain the previous selection. */
+	if (iptv_enabled && mode !== 'ipoe_wan_only')
+		track_iptv_ports(ctx.get('zte_iptv', 'main', 'lan_ports'));
+	track_iptv_ports(ctx.get('zte_iptv', 'main', '_pulled_ports'));
+} else if (fs.access(iptv_path)) {
+	/* Missing packages are normal. A broken configuration has unknown ownership. */
+	iptv_lan_guard = 'zte_iptv configuration cannot be loaded';
+}
+
+/* The bridge may still own ports after an interrupted restore. */
+track_iptv_ports(ctx.get('network', 'zte_iptv_br', 'ports'));
 
 /* Validate port_vlans against WAN/uplink anti-lockout (FG-AC-05) & IPTV/FTTR ownership */
 let port_cfg_map = {};
@@ -301,7 +320,7 @@ for (let pv in port_vlans) {
 		warn(`apply-local-ac: refused optical FTTR port fttr0\n`);
 		exit(2);
 	}
-	if (iptv_enabled && iptv_ports[pv.port]) {
+	if (iptv_ports[split(pv.port, ':')[0]]) {
 		warn(`apply-local-ac: refused IPTV-owned port ${pv.port}\n`);
 		exit(2);
 	}
@@ -349,13 +368,24 @@ let has_vlan_filtering = (length(keys(active_vids)) > 0 || length(keys(port_cfg_
 
 /* Remove stale zmesh_bv_* bridge-vlan sections before rebuilding idempotently */
 let old_bvs = [];
+let touches_lan = bridge === 'br-lan' && has_vlan_filtering;
 ctx.foreach('network', 'bridge-vlan', function(s) {
-	if (index(s['.name'], 'zmesh_bv_') === 0)
+	if (index(s['.name'], 'zmesh_bv_') === 0) {
 		push(old_bvs, s['.name']);
+		if (s.device === 'br-lan')
+			touches_lan = true;
+	}
 });
-if (iptv_enabled && iptv_hybrid && bridge === 'br-lan' &&
-    (has_vlan_filtering || length(old_bvs) > 0)) {
-	warn(`apply-local-ac: refused bridge-vlan update on br-lan while zte_iptv ipoe_bridge_hybrid is active\n`);
+/* Empty plans and bridge changes also reconcile old VLAN interfaces. */
+if (iptv_lan_guard && !touches_lan) {
+	ctx.foreach('network', 'interface', function(s) {
+		if (index(s['.name'], 'zmesh_vlan_') === 0 &&
+		    match(s.device || s.ifname || '', /^br-lan(\.[0-9]+)?$/))
+			touches_lan = true;
+	});
+}
+if (iptv_lan_guard && touches_lan) {
+	warn(`apply-local-ac: refused bridge-vlan update on br-lan while ${iptv_lan_guard}\n`);
 	exit(2);
 }
 for (let sname in old_bvs)
@@ -485,58 +515,50 @@ for (let vk in sort(keys(vap_vid_info), (a, b) => int(a) - int(b))) {
 	}
 }
 
-/* Discover wifi-device sections & assign band bits (1=2G, 2=5G, 4=5GH, 8=6G).
- * Keep the same band rule as sync-local-wifi.uc and luci.zmesh: explicit band
- * uses order; inferred 5G stays 5g when unique, else uses channel (>=100 = 5gh). */
+/* Discover wifi-device sections and assign band bits (1=2G, 2=5G, 4=5GH, 8=6G). */
 let radios = [];
 ctx.foreach('wireless', 'wifi-device', function(s) {
 	let band_str = lc(s.band || '');
-	let ch = int(s.channel || 0);
+	/* Classify by the pre-override channel only while ZMesh still owns it.
+	 * Keep the configured channel intact for validation and status. */
+	const base_ch = s.zmesh_orig_channel != null && s.zmesh_set_channel === (s.channel ?? '__unset__')
+		? s.zmesh_orig_channel : s.channel;
+	const ch = base_ch == '__unset__' ? 0 : +(base_ch || 0);
 	const explicit = (band_str in [ '2g', '5g', '5gh', '6g' ]);
 	let band = band_str;
 	if (!explicit) {
 		const hw = lc('' + (s.hwmode || ''));
-		band = ((index(hw, 'a') >= 0 && index(hw, 'g') < 0) || ch >= 36) ? '5g' : '2g';
+		band = ((index(hw, 'a') >= 0 && index(hw, 'g') < 0) || ch >= 36 || +(s.channel || 0) >= 36) ? '5g' : '2g';
 	}
 	push(radios, {
 		name: s['.name'],
 		band: band,
 		oband: band,
 		explicit: explicit,
-		ch: ch
+		ch: ch,
+		macaddr_base: trim('' + (s.macaddr_base || ''))
 	});
 });
-const count_5g = length(filter(radios, (r) => r.oband == '5g' || r.oband == '5gh'));
-let seen_5g = false;
+let local_bridge_mac = lc(trim('' + (getenv('ZMESH_LOCAL_MAC') || fs.readfile(`/sys/class/net/${bridge}/address`) || '')));
+/* A lone inferred 5 GHz radio stays on 5g. With a pair, reserve both
+ * slots together: explicit 5gh wins, then a known channel, then UCI order.
+ * Two explicit 5g devices retain their order even after a channel edit. */
+const five = filter(radios, (r) => r.oband == '5g' || r.oband == '5gh');
+if (length(five) == 2) {
+	const ordered = five[0].explicit && five[1].explicit;
+	const rank = (r) => r.oband == '5gh' ? 2 :
+		(ordered || !(r.ch > 0) ? 0 : (r.ch >= 100 ? 1 : -1));
+	const high = rank(five[0]) > rank(five[1]) ? 0 : 1;
+	five[high].band = '5gh';
+	five[1 - high].band = '5g';
+} else if (length(five) > 2) {
+	/* Keep the existing per-device rule on larger configurations. */
+	for (let i, r in five)
+		if (r.oband == '5g' && (r.explicit || !(r.ch > 0) ? i > 0 : r.ch >= 100))
+			r.band = '5gh';
+}
 for (let r in radios) {
-	let sb = r.oband;
-	if (sb == '5g' || sb == '5gh') {
-		if (r.explicit) {
-			if (sb == '5gh')
-				seen_5g = true;
-			else if (seen_5g)
-				sb = '5gh';
-			else
-				seen_5g = true;
-		} else if (count_5g <= 1) {
-			sb = '5g';
-			seen_5g = true;
-		} else if (sb == '5gh') {
-			seen_5g = true;
-		} else if (r.ch >= 100) {
-			sb = '5gh';
-			seen_5g = true;
-		} else if (r.ch > 0 && r.ch < 100) {
-			sb = '5g';
-			seen_5g = true;
-		} else if (seen_5g) {
-			sb = '5gh';
-		} else {
-			sb = '5g';
-			seen_5g = true;
-		}
-	}
-	r.band = sb;
+	const sb = r.band;
 	r.bbit = (sb == '6g') ? 8 : ((sb == '5gh') ? 4 : ((sb == '5g') ? 2 : 1));
 	r.is_6g = (sb == '6g');
 }
@@ -599,7 +621,7 @@ function same_ap_value(a, b) {
  * Keep later edits, and release a primary even when the AC plan is empty. */
 const AP_OPTS = [ 'ssid', 'key', 'encryption', 'sae', 'sae_password', 'hidden', 'wds', 'disabled', 'isolate',
 	'ieee80211w', 'ieee80211k', 'bss_transition', 'ieee80211r', 'mobility_domain',
-	'ft_over_ds', 'ft_psk_generate_local', 'r0kh', 'r1kh', 'macfilter', 'maclist' ];
+	'ft_over_ds', 'ft_psk_generate_local', 'beacon_prot', 'nasid', 'r0kh', 'r1kh', 'macfilter', 'maclist' ];
 function remember_primary(sec) {
 	for (let opt in AP_OPTS) {
 		const orig = `zmesh_orig_${opt}`, last = `zmesh_set_${opt}`;
@@ -611,7 +633,29 @@ function remember_primary(sec) {
 	delete release_ap[sec];
 }
 
-function write_vap_section(sec, dev_name, is_6g, vap) {
+function normalize_mac_hex(val) {
+	let hex = replace(lc(trim('' + (val || ''))), /[^0-9a-f]/g, '');
+	return (length(hex) === 12) ? hex : '';
+}
+
+function derive_ft_nasid(sec, dev_mac) {
+	let clean_sec = replace(lc('' + (sec || 'ap')), /[^0-9a-z_]/g, '_');
+	let iface_hex = normalize_mac_hex(ctx.get('wireless', sec, 'macaddr'));
+	if (length(iface_hex) === 12)
+		return iface_hex;
+	let dev_hex = normalize_mac_hex(dev_mac);
+	if (length(dev_hex) === 12) {
+		if (index(sec, 'zmesh_ac_') !== 0)
+			return dev_hex;
+		return substr(`${dev_hex}_${clean_sec}`, 0, 48);
+	}
+	let br_hex = normalize_mac_hex(local_bridge_mac);
+	if (length(br_hex) === 12)
+		return substr(`${br_hex}_${clean_sec}`, 0, 48);
+	return substr(clean_sec, 0, 48);
+}
+
+function write_vap_section(sec, dev_name, is_6g, vap, dev_mac) {
 	let vid = int(vap.vlan_id || 0);
 	const guest = vap.kind === 'guest';
 	if (guest && vid < 2 && !guest_ready)
@@ -690,10 +734,17 @@ function write_vap_section(sec, dev_name, is_6g, vap) {
 		if (sec_info.is_sae && vap.kh_key && length(vap.kh_key) === 32) {
 			const kh_sep = is_qca ? ' ' : ',';
 			ctx.set('wireless', sec, 'ft_psk_generate_local', '0');
+			if (!is_qca)
+				ctx.set('wireless', sec, 'beacon_prot', '0');
+			else
+				ctx.delete('wireless', sec, 'beacon_prot');
+			ctx.set('wireless', sec, 'nasid', derive_ft_nasid(sec, dev_mac));
 			ctx.set('wireless', sec, 'r0kh', [ `ff:ff:ff:ff:ff:ff${kh_sep}*${kh_sep}${vap.kh_key}` ]);
 			ctx.set('wireless', sec, 'r1kh', [ `00:00:00:00:00:00${kh_sep}00:00:00:00:00:00${kh_sep}${vap.kh_key}` ]);
 		} else {
 			ctx.set('wireless', sec, 'ft_psk_generate_local', '1');
+			ctx.delete('wireless', sec, 'beacon_prot');
+			ctx.delete('wireless', sec, 'nasid');
 			ctx.delete('wireless', sec, 'r0kh');
 			ctx.delete('wireless', sec, 'r1kh');
 		}
@@ -701,6 +752,8 @@ function write_vap_section(sec, dev_name, is_6g, vap) {
 		ctx.set('wireless', sec, 'ieee80211r', '0');
 		ctx.delete('wireless', sec, 'mobility_domain');
 		ctx.delete('wireless', sec, 'ft_psk_generate_local');
+		ctx.delete('wireless', sec, 'beacon_prot');
+		ctx.delete('wireless', sec, 'nasid');
 		ctx.delete('wireless', sec, 'r0kh');
 		ctx.delete('wireless', sec, 'r1kh');
 	}
@@ -738,7 +791,7 @@ for (let r in radios) {
 		const borrowed = index(sec_name, 'zmesh_ac_') !== 0;
 		if (borrowed)
 			remember_primary(sec_name);
-		write_vap_section(sec_name, r.name, r.is_6g, entry.vap);
+		write_vap_section(sec_name, r.name, r.is_6g, entry.vap, r.macaddr_base);
 		if (borrowed) {
 			ctx.set('wireless', sec_name, 'zmesh_set_ac_ap', '1');
 			for (let opt in AP_OPTS)
@@ -866,10 +919,20 @@ function heal_orphaned_ap_radios(tag) {
 const wireless_path = (confdir ? `${confdir}/wireless` : '/etc/config/wireless');
 const wireless_before = dry_run ? '' : (fs.readfile(wireless_path) || '');
 
-ctx.commit('network');
-ctx.commit('dhcp');
-ctx.commit('firewall');
-ctx.commit('wireless');
+for (let pkg in commit_pkgs) {
+	if (uci_mod) {
+		/* Even an empty commit opens the file writable. changes() omits
+		 * packages that disappeared after load, so check the path too. */
+		const st = fs.stat((confdir || '/etc/config') + '/' + pkg);
+		const changes = ctx.changes(pkg);
+		if (st && st.type === 'file' && changes && !changes[pkg])
+			continue;
+	}
+	if (!ctx.commit(pkg)) {
+		warn('apply-local-ac: failed to commit ' + pkg + '\n');
+		exit(1);
+	}
+}
 
 const wireless_after = dry_run ? '' : (fs.readfile(wireless_path) || '');
 const wireless_changed = (wireless_before !== wireless_after);

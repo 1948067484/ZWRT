@@ -20,10 +20,12 @@
  *  - OpenWrt 25.12 ap.uc / hostapd.sh contract:
  *      ft_over_ds = '0'
  *      pure psk2: ft_psk_generate_local = '1', delete r0kh / r1kh
- *      sae / sae-mixed: ft_psk_generate_local = '0', comma-separated list:
+ *      sae / sae-mixed: ft_psk_generate_local = '0', beacon_prot = '0' (non-QCA),
+ *        nasid = <bssid/radio-base hex or bridge-mac_section>, comma-separated list:
  *        r0kh = [ 'ff:ff:ff:ff:ff:ff,*,' + kh_key ]
  *        r1kh = [ '00:00:00:00:00:00,00:00:00:00:00:00,' + kh_key ]
- *      effective_11r == 0: ieee80211r = '0', delete r0kh / r1kh / ft_psk_generate_local
+ *      effective_11r == 0: ieee80211r = '0', delete r0kh / r1kh / ft_psk_generate_local,
+ *        restore beacon_prot / nasid
  */
 import { cursor } from 'uci';
 import { basename, dirname, glob, mkdir, popen, readfile, realpath, unlink, writefile } from 'fs';
@@ -634,49 +636,37 @@ uci.foreach('wireless', 'wifi-device', (s) => {
 		return;
 	const raw_band = lc('' + (s.band || ''));
 	const explicit = (raw_band in [ '2g', '5g', '5gh', '6g' ]);
-	const ch = +(s.channel || 0);
+	/* Classify by the pre-override channel only while ZMesh still owns it.
+	 * Keep the configured channel intact for validation and status. */
+	const base_ch = s.zmesh_orig_channel != null && s.zmesh_set_channel === (s.channel ?? '__unset__')
+		? s.zmesh_orig_channel : s.channel;
+	const ch = base_ch == '__unset__' ? 0 : +(base_ch || 0);
 	let band = raw_band;
 	if (!explicit) {
 		const hw = lc('' + (s.hwmode || ''));
-		if ((index(hw, 'a') >= 0 && index(hw, 'g') < 0) || ch >= 36)
+		if ((index(hw, 'a') >= 0 && index(hw, 'g') < 0) || ch >= 36 || +(s.channel || 0) >= 36)
 			band = '5g';
 		else
 			band = '2g';
 	}
 	push(radios, { name, band, oband: band, explicit, ch, sec: s });
 });
-/* Explicit "band" keeps the historical order rule; inferred 5G keeps '5g' when
- * only one 5G radio exists, and splits low/high (>=100 = 5gh) when multiple exist. */
-const count_5g = length(filter(radios, (r) => r.oband == '5g' || r.oband == '5gh'));
-let seen_5g = false;
-for (let r in radios) {
-	r.band = r.oband;
-	if (r.band != '5g' && r.band != '5gh')
-		continue;
-	if (r.explicit) {
-		if (r.band == '5gh')
-			seen_5g = true;
-		else if (seen_5g)
+/* A lone inferred 5 GHz radio stays on 5g. With a pair, reserve both
+ * slots together: explicit 5gh wins, then a known channel, then UCI order.
+ * Two explicit 5g devices retain their order even after a channel edit. */
+const five = filter(radios, (r) => r.oband == '5g' || r.oband == '5gh');
+if (length(five) == 2) {
+	const ordered = five[0].explicit && five[1].explicit;
+	const rank = (r) => r.oband == '5gh' ? 2 :
+		(ordered || !(r.ch > 0) ? 0 : (r.ch >= 100 ? 1 : -1));
+	const high = rank(five[0]) > rank(five[1]) ? 0 : 1;
+	five[high].band = '5gh';
+	five[1 - high].band = '5g';
+} else if (length(five) > 2) {
+	/* Keep the existing per-device rule on larger configurations. */
+	for (let i, r in five)
+		if (r.oband == '5g' && (r.explicit || !(r.ch > 0) ? i > 0 : r.ch >= 100))
 			r.band = '5gh';
-		else
-			seen_5g = true;
-	} else if (count_5g <= 1) {
-		r.band = '5g';
-		seen_5g = true;
-	} else if (r.band == '5gh') {
-		seen_5g = true;
-	} else if (r.ch >= 100) {
-		r.band = '5gh';
-		seen_5g = true;
-	} else if (r.ch > 0 && r.ch < 100) {
-		r.band = '5g';
-		seen_5g = true;
-	} else if (seen_5g) {
-		r.band = '5gh';
-	} else {
-		r.band = '5g';
-		seen_5g = true;
-	}
 }
 
 /* Several radios of one phy on one band: the band does not say whose a channel is */
@@ -1328,6 +1318,25 @@ function put_extra_ap(sn, dev, opts, sec) {
 		del_if_set(sn, 'hostapd_bss_options');
 }
 
+function normalize_mac_hex(val) {
+	const hex = replace(lc(trim('' + (val || ''))), /[^0-9a-f]/g, '');
+	return (length(hex) == 12) ? hex : '';
+}
+
+function derive_ft_nasid(sec, dev_sec, fallback_mac) {
+	const clean_sec = replace(lc('' + (sec || 'ap')), /[^0-9a-z_]/g, '_');
+	const iface_hex = normalize_mac_hex(uci.get('wireless', sec, 'macaddr'));
+	if (length(iface_hex) == 12)
+		return iface_hex;
+	const dev_hex = normalize_mac_hex(dev_sec?.macaddr_base);
+	if (length(dev_hex) == 12)
+		return dev_hex;
+	const br_hex = normalize_mac_hex(fallback_mac);
+	if (length(br_hex) == 12)
+		return substr(`${br_hex}_${clean_sec}`, 0, 48);
+	return substr(clean_sec, 0, 48);
+}
+
 for (let r in radios) {
 	const dev = r.name;
 	const band = r.band;
@@ -1422,16 +1431,25 @@ for (let r in radios) {
 				const kh_key = derive_ft_kh_key(sec_cfg.key, mdom, t_ssid);
 				const kh_sep = is_qca ? ' ' : ',';
 				set_if_diff(psec, 'ft_psk_generate_local', '0');
+				if (!is_qca)
+					set_if_diff(psec, 'beacon_prot', '0');
+				else
+					restore_opt(psec, 'beacon_prot');
+				set_if_diff(psec, 'nasid', derive_ft_nasid(psec, r.sec, local_mac));
 				set_list_if_diff(psec, 'r0kh', [ `ff:ff:ff:ff:ff:ff${kh_sep}*${kh_sep}${kh_key}` ]);
 				set_list_if_diff(psec, 'r1kh', [ `00:00:00:00:00:00${kh_sep}00:00:00:00:00:00${kh_sep}${kh_key}` ]);
 			} else {
 				set_if_diff(psec, 'ft_psk_generate_local', '1');
+				restore_opt(psec, 'beacon_prot');
+				restore_opt(psec, 'nasid');
 				del_if_set(psec, 'r0kh');
 				del_if_set(psec, 'r1kh');
 			}
 		} else {
 			set_if_diff(psec, 'ieee80211r', '0');
 			del_if_set(psec, 'ft_psk_generate_local');
+			restore_opt(psec, 'beacon_prot');
+			restore_opt(psec, 'nasid');
 			del_if_set(psec, 'r0kh');
 			del_if_set(psec, 'r1kh');
 		}

@@ -19,7 +19,7 @@
 
 #define ZX_SEC_MAX_BATCH	64U
 #define ZX_SEC_MAX_KEY_SIZE	64U
-#define ZX_SEC_MAX_SESSIONS	256U
+#define ZX_SEC_MAX_SESSIONS	1024U
 #define ZX_SEC_DEFAULT_SLOT_SZ	65536U
 #define ZX_SEC_MAX_DATA_LEN	65280U
 #define ZX_SEC_MIN_ARENA_SIZE	65536U
@@ -145,21 +145,29 @@ struct zx_sec_op {
 	__u64 reserved;
 };
 
+/* Optional batch flags in struct zx_sec_batch.flags */
+#define ZX_SEC_BATCH_F_ARENA_OPS	(1U << 0) /* ops_ptr is byte offset in WC mmap arena */
+#define ZX_SEC_BATCH_F_MASK		ZX_SEC_BATCH_F_ARENA_OPS
+
 /**
  * struct zx_sec_batch - Batched submission ioctl argument
- * @ops_ptr:        in: user pointer to struct zx_sec_op[count]
+ * @ops_ptr:        in: user pointer to struct zx_sec_op[count], or byte offset
+ *                      inside WC mmap arena when ZX_SEC_BATCH_F_ARENA_OPS is set
  * @count:          in: number of operations (1 .. ZX_SEC_MAX_BATCH)
  * @done:           out: number of operations processed
  * @poll_completed: out: 1 if completed purely in adaptive spin-poll (0 IRQs),
  *                       0 if GIC_SPI 175 interrupt wakeup was used
- * @reserved:       must be 0
+ * @flags:          in: ZX_SEC_BATCH_F_* bitmask (0 for standard user pointer)
  */
 struct zx_sec_batch {
 	__u64 ops_ptr;
 	__u32 count;
 	__u32 done;
 	__u32 poll_completed;
-	__u32 reserved;
+	union {
+		__u32 flags;
+		__u32 reserved;
+	};
 };
 
 #define ZX_SEC_IOC_GET_INFO	_IOR(ZX_SEC_IOC_MAGIC, 0x01, struct zx_sec_info)
@@ -167,5 +175,6 @@ struct zx_sec_batch {
 #define ZX_SEC_IOC_ALLOC_SESS	_IOWR(ZX_SEC_IOC_MAGIC, 0x03, struct zx_sec_sess_req)
 #define ZX_SEC_IOC_FREE_SESS	_IOW(ZX_SEC_IOC_MAGIC, 0x04, __u32)
 #define ZX_SEC_IOC_SUBMIT_BATCH	_IOWR(ZX_SEC_IOC_MAGIC, 0x05, struct zx_sec_batch)
+#define ZX_SEC_IOC_SUBMIT_ONE	_IOWR(ZX_SEC_IOC_MAGIC, 0x06, struct zx_sec_op)
 
 #endif /* _UAPI_LINUX_ZX279133_SEC_H */
