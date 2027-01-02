@@ -312,8 +312,8 @@ int nnp_pon_provision_gem(struct nnp_pon_ctx *pon, u16 gem_id,
 	 */
 	nnp_pon_hw_write_dgem(pon, gem_id,
 			       ds_en ? (us_en ? 2U : 3U) : 0U);
-	if (us_en && nnp_pon_mode_is_xgmac(pon->pon_mode)) {
-		eff_aes = aes_en && pon->pon_base &&
+	if (nnp_pon_mode_is_xgmac(pon->pon_mode)) {
+		eff_aes = us_en && aes_en && pon->pon_base &&
 			  !!(readl(pon->pon_base + 0x5a040U) & BIT(2));
 		nnp_pon_hw_write_ugem(pon, gem_id, eff_aes);
 	}
@@ -3155,6 +3155,7 @@ static void nnp_pon_poll_gpon_locked(struct nnp_pon_ctx *pon)
 				spin_lock_irqsave(&pon->lock, flags);
 				pon->gpon_omcc_port = new_id;
 				pon->omcc_gem_id = new_id;
+				bitmap_zero(pon->gpon_aes_ports, 4096);
 				spin_unlock_irqrestore(&pon->lock, flags);
 				writel(((u32)new_id << 20) | BIT(0),
 				       pon->pon_base + 0x90000U);
@@ -3212,6 +3213,7 @@ static void nnp_pon_poll_gpon_locked(struct nnp_pon_ctx *pon)
 
 				if (port_id < 4096U) {
 					unsigned long flags;
+					unsigned int slot;
 
 					spin_lock_irqsave(&pon->lock, flags);
 					if (aes_en)
@@ -3225,10 +3227,16 @@ static void nnp_pon_poll_gpon_locked(struct nnp_pon_ctx *pon)
 						       (aes_en ? BIT(1) : 0U),
 						       pon->pon_base + 0x8c000U +
 						       4U * port_id);
+					for (slot = 0U; slot < NNP_PON_MAX_GEMS; ++slot) {
+						if (pon->gems[slot].valid &&
+						    pon->gems[slot].gem_port_id == port_id)
+							pon->gems[slot].encrypted = aes_en;
+					}
 					spin_unlock_irqrestore(&pon->lock, flags);
 				}
-				nnp_pon_gpon_send_ack(pon, dst_id, msg_id,
-						      content);
+				if (dst_id != 0xffU)
+					nnp_pon_gpon_send_ack(pon, dst_id, msg_id,
+							      content);
 			}
 			break;
 		case 0x09: /* Request_Password */
