@@ -421,11 +421,11 @@ script_option60() (
 	trap 'rm -f "$out"' EXIT
 	(ulimit -f 2 || exit 1; exec setsid "$gen") </dev/null >"$out" 2>/dev/null 9>&- &
 	pid=$!
-	setsid sh -c 'sleep 5; kill -KILL -- "-$1" || kill -KILL "$1"' sh "$pid" </dev/null >/dev/null 2>&1 9>&- &
+	setsid sh -c 'sleep 5; kill -KILL "-$1" || kill -KILL "$1"' sh "$pid" </dev/null >/dev/null 2>&1 9>&- &
 	timer=$!
 	rc=0
 	wait "$pid" 2>/dev/null || rc=$?
-	kill -KILL -- "-$timer" 2>/dev/null || kill -KILL "$timer" 2>/dev/null || :
+	kill -KILL "-$timer" 2>/dev/null || kill -KILL "$timer" 2>/dev/null || :
 	wait "$timer" 2>/dev/null || :
 	[ "$rc" = 0 ] || exit 1
 	size="$(wc -c <"$out")"
