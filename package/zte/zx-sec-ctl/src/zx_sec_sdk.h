@@ -27,6 +27,8 @@ static inline int zx_sec_open(struct zx_sec_handle *h, uint32_t req_arena_size)
 {
 	void *map;
 
+	uint32_t granted_arena = 0;
+
 	if (!h)
 		return -EINVAL;
 	memset(h, 0, sizeof(*h));
@@ -47,6 +49,7 @@ static inline int zx_sec_open(struct zx_sec_handle *h, uint32_t req_arena_size)
 			h->fd = -1;
 			return err;
 		}
+		granted_arena = areq.size;
 	}
 
 	if (ioctl(h->fd, ZX_SEC_IOC_GET_INFO, &h->info) < 0) {
@@ -60,15 +63,12 @@ static inline int zx_sec_open(struct zx_sec_handle *h, uint32_t req_arena_size)
 	if (h->info.abi_version != ZX_SEC_ABI_VERSION ||
 	    h->info.slot_size == 0 ||
 	    h->info.arena_size < ZX_SEC_MIN_ARENA_SIZE ||
-	    h->info.arena_size < h->info.slot_size) {
+	    h->info.arena_size < h->info.slot_size ||
+	    (req_arena_size > 0 &&
+	     (granted_arena == 0 || h->info.arena_size != granted_arena))) {
 		close(h->fd);
 		h->fd = -1;
 		return -EPROTO;
-	}
-	if (req_arena_size > 0 && h->info.arena_size < req_arena_size) {
-		close(h->fd);
-		h->fd = -1;
-		return -ENOSPC;
 	}
 
 	map = mmap(NULL, h->info.arena_size, PROT_READ | PROT_WRITE,

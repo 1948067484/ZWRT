@@ -134,6 +134,130 @@ int main(void)
         subprocess.run([cc, "-O2", "-Wall", "-Wextra", "-Werror", str(c_file), "-o", str(bin_file)], check=True)
         subprocess.run([str(bin_file)], check=True)
 
+    def test_userspace_uapi_and_sdk_stepdown(self) -> None:
+        kernel_uapi = (self.tmpdir / "include/uapi/linux/zx279133_sec.h").read_text(encoding="utf-8")
+        userspace_uapi = (REPO_ROOT / "package/zte/zx-sec-ctl/src/zx279133_sec.h").read_text(encoding="utf-8")
+        self.assertEqual(
+            userspace_uapi,
+            kernel_uapi,
+            "package/zte/zx-sec-ctl/src/zx279133_sec.h drifted from kernel UAPI header",
+        )
+
+        sdk_dir = REPO_ROOT / "package/zte/zx-sec-ctl/src"
+        shim_inc = self.tmpdir / "shim_inc"
+        (shim_inc / "linux").mkdir(parents=True, exist_ok=True)
+        (shim_inc / "linux/types.h").write_text(
+            "#include <stdint.h>\n"
+            "typedef uint8_t __u8; typedef uint16_t __u16;\n"
+            "typedef uint32_t __u32; typedef uint64_t __u64;\n"
+            "typedef int32_t __s32;\n",
+            encoding="utf-8",
+        )
+        (shim_inc / "linux/ioctl.h").write_text(
+            "#include <sys/ioctl.h>\n",
+            encoding="utf-8",
+        )
+        c_src = r"""
+#include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#include "zx279133_sec.h"
+
+static uint32_t g_grant_arena = 1024U * 1024U;
+static uint32_t g_info_arena  = 1024U * 1024U;
+static uint32_t g_slot_size   = 65536U;
+static size_t   g_mmap_len    = 0;
+static uint8_t  g_fake_buf[64];
+
+static int mock_open(const char *path, int flags, ...) { (void)path; (void)flags; return 42; }
+static int mock_close(int fd) { (void)fd; return 0; }
+static int mock_munmap(void *p, size_t len) { (void)p; (void)len; return 0; }
+static void *mock_mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off) {
+    (void)addr; (void)prot; (void)flags; (void)fd; (void)off;
+    g_mmap_len = len;
+    return g_fake_buf;
+}
+static int mock_ioctl(int fd, unsigned long req, ...) {
+    va_list ap;
+    void *arg;
+    (void)fd;
+    va_start(ap, req);
+    arg = va_arg(ap, void *);
+    va_end(ap);
+    if (req == ZX_SEC_IOC_INIT_ARENA) {
+        struct zx_sec_arena_req *areq = arg;
+        areq->size = g_grant_arena;
+        return 0;
+    }
+    if (req == ZX_SEC_IOC_GET_INFO) {
+        struct zx_sec_info *info = arg;
+        memset(info, 0, sizeof(*info));
+        info->abi_version  = ZX_SEC_ABI_VERSION;
+        info->arena_size   = g_info_arena;
+        info->slot_size    = g_slot_size;
+        info->max_sessions = ZX_SEC_MAX_SESSIONS;
+        return 0;
+    }
+    errno = EINVAL;
+    return -1;
+}
+
+#define open   mock_open
+#define close  mock_close
+#define ioctl  mock_ioctl
+#define mmap   mock_mmap
+#define munmap mock_munmap
+#include "zx_sec_sdk.h"
+
+int main(void)
+{
+    struct zx_sec_handle h;
+
+    /* 1. Request 4 MiB, kernel steps down to 1 MiB WB-cached -> must succeed and mmap 1 MiB */
+    g_grant_arena = 1024U * 1024U;
+    g_info_arena  = 1024U * 1024U;
+    g_slot_size   = 65536U;
+    g_mmap_len    = 0;
+    assert(zx_sec_open(&h, 4U * 1024U * 1024U) == 0);
+    assert(h.info.arena_size == 1024U * 1024U);
+    assert(g_mmap_len == 1024U * 1024U);
+    zx_sec_close(&h);
+
+    /* 2. Direct GET_INFO -> mmap (req_arena_size == 0) */
+    g_info_arena = 2U * 1024U * 1024U;
+    g_mmap_len   = 0;
+    assert(zx_sec_open(&h, 0) == 0);
+    assert(g_mmap_len == 2U * 1024U * 1024U);
+    zx_sec_close(&h);
+
+    /* 3. Mismatched granted vs GET_INFO arena_size rejected with -EPROTO */
+    g_grant_arena = 1024U * 1024U;
+    g_info_arena  = 512U * 1024U;
+    assert(zx_sec_open(&h, 4U * 1024U * 1024U) == -EPROTO);
+
+    /* 4. Arena smaller than ZX_SEC_MIN_ARENA_SIZE rejected with -EPROTO */
+    g_grant_arena = 32768U;
+    g_info_arena  = 32768U;
+    assert(zx_sec_open(&h, 4U * 1024U * 1024U) == -EPROTO);
+    return 0;
+}
+"""
+        c_file = self.tmpdir / "check_sdk_stepdown.c"
+        bin_file = self.tmpdir / "check_sdk_stepdown"
+        c_file.write_text(c_src, encoding="utf-8")
+        cc = os.environ.get("CC", "cc")
+        subprocess.run(
+            [cc, "-O2", "-Wall", "-Wextra", "-Werror", f"-I{shim_inc}", f"-I{sdk_dir}", str(c_file), "-o", str(bin_file)],
+            check=True,
+        )
+        subprocess.run([str(bin_file)], check=True)
+
 
 if __name__ == "__main__":
     unittest.main()
