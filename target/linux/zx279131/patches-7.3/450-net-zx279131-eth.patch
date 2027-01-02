@@ -10,7 +10,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 ---
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279131-eth.c
-@@ -0,0 +1,3896 @@
+@@ -0,0 +1,3950 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE ZX279131 PP/SW + 4x internal GE PHY Ethernet driver.
@@ -189,6 +189,7 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	bool l2_netdev_registered;
 +	bool l2_switchdev_registered;
 +	bool l2_enabled;
++	bool l2_force_disable;
 +	u32 l2_mask;
 +	u32 l2_ports;
 +
@@ -404,6 +405,8 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +	}
 +	rtnl_unlock();
 +
++	if (g->l2_force_disable)
++		ok = false;
 +	if (ok && hweight32(port_mask) >= 2)
 +		member = zx_sw_vlan_member_mask(port_mask);
 +
@@ -3375,9 +3378,60 @@ flows using the PP classifier (CLA/OPC) and hardware egress/NH tables.
 +		o->raw_len = scnprintf(o->raw_buf, sizeof(o->raw_buf),
 +				       "aclz -> ok\n");
 +		ret = len;
++	} else if (!strcmp(tok[0], "swr") && nt >= 2) {
++		if (kstrtou32(tok[1], 16, &opc) || opc > 0x3fffff) {
++			ret = -EINVAL;
++			goto out;
++		}
++		mutex_lock(&o->g->l2_lock);
++		o->raw_len = scnprintf(o->raw_buf, sizeof(o->raw_buf),
++				       "swr %x = %08x\n", opc,
++				       zx_sw_rd(o->g, opc));
++		mutex_unlock(&o->g->l2_lock);
++		ret = len;
++	} else if (!strcmp(tok[0], "sww") && nt >= 3) {
++		if (kstrtou32(tok[1], 16, &opc) || kstrtou32(tok[2], 16, &idx) ||
++		    opc > 0x3fffff) {
++			ret = -EINVAL;
++			goto out;
++		}
++		mutex_lock(&o->g->l2_lock);
++		zx_sw_wr(o->g, opc, idx);
++		o->raw_len = scnprintf(o->raw_buf, sizeof(o->raw_buf),
++				       "sww %x <- %08x (read %08x)\n", opc, idx,
++				       zx_sw_rd(o->g, opc));
++		mutex_unlock(&o->g->l2_lock);
++		ret = len;
++	} else if (!strcmp(tok[0], "l2off") || !strcmp(tok[0], "l2on")) {
++		o->g->l2_force_disable = !strcmp(tok[0], "l2off");
++		zx_sw_l2_schedule(o->g);
++		msleep(120);
++		mutex_lock(&o->g->l2_lock);
++		o->raw_len = scnprintf(o->raw_buf, sizeof(o->raw_buf),
++				       "l2 force_disable=%d enabled=%d ports=%x mask=%x 230=%08x learn=%08x egress0=%08x egress1=%08x\n",
++				       o->g->l2_force_disable, o->g->l2_enabled,
++				       o->g->l2_ports, o->g->l2_mask,
++				       zx_sw_rd(o->g, 0x230),
++				       zx_sw_rd(o->g, ZX_SW_SBRG_LEARN),
++				       zx_sw_rd(o->g, ZX_SW_SBRG_EGRESS(0)),
++				       zx_sw_rd(o->g, ZX_SW_SBRG_EGRESS(1)));
++		mutex_unlock(&o->g->l2_lock);
++		ret = len;
++	} else if (!strcmp(tok[0], "l2info")) {
++		mutex_lock(&o->g->l2_lock);
++		o->raw_len = scnprintf(o->raw_buf, sizeof(o->raw_buf),
++				       "l2 force_disable=%d enabled=%d ports=%x mask=%x 230=%08x learn=%08x egress0=%08x egress1=%08x\n",
++				       o->g->l2_force_disable, o->g->l2_enabled,
++				       o->g->l2_ports, o->g->l2_mask,
++				       zx_sw_rd(o->g, 0x230),
++				       zx_sw_rd(o->g, ZX_SW_SBRG_LEARN),
++				       zx_sw_rd(o->g, ZX_SW_SBRG_EGRESS(0)),
++				       zx_sw_rd(o->g, ZX_SW_SBRG_EGRESS(1)));
++		mutex_unlock(&o->g->l2_lock);
++		ret = len;
 +	} else {
 +		o->raw_len = scnprintf(o->raw_buf, sizeof(o->raw_buf),
-+				       "usage: w|r|reg|regw|aclw|aclr|aclz ...\n");
++				       "usage: w|r|reg|regw|aclw|aclr|aclz|swr|sww|l2off|l2on|l2info ...\n");
 +		ret = len;
 +	}
 +out:
